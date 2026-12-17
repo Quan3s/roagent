@@ -117,9 +117,11 @@ không phải crash. Muốn gọi LLM thật thì dùng Cách A (executor có `r
    — kỳ vọng: log hiện plan + từng tool call, GUI xuất hiện và đổi màu khi
    bấm, toast "✓ ...". Agent sẽ dùng `game_create_instance` và có thể dùng
    `luau_eval` (chỉ executor).
-3. **Mobile**: thu nhỏ cửa sổ <600px chiều ngang + dọc → bottom sheet 70%
-   chiều cao tôn trọng topbar; vuốt xuống ở thanh tiêu đề để thu gọn;
-   focus ô nhập khi bàn phím ảo mở → sheet nhích lên.
+3. **Mobile**: thu nhỏ cửa sổ <600px chiều ngang + dọc → bottom-sheet 82%
+   chiều cao neo đáy (không che topbar, hàng nhập chừa đệm home-indicator);
+   vuốt xuống ở thanh tiêu đề để thu về pill, vuốt lên/double-tap thanh tiêu
+   đề để mở sheet gần toàn màn hình, pinch 2 ngón để resize panel; focus ô
+   nhập khi bàn phím ảo mở → HUD nhích lên để ô nhập không bị che.
 4. **Memory**: gửi goal bắt agent nhớ một fact (`memory_store`), đóng/mở
    lại executor, hỏi recall — fact còn trong `roagent/.roagent/memory.json`.
 5. **Settings GUI**: mở tab ⚙ Cài đặt, nhập Base URL/Model/API Key thật,

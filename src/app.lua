@@ -235,6 +235,15 @@ function App.start(modules: Modules, overrides: any?): any
 				agentsMd = if typeof(modules.AgentsMd) == "string" then modules.AgentsMd else "",
 			}
 		end,
+		initialLayout = savedSettings["layout"],
+		onPersistLayout = function(layout: any)
+			local current = modules.Settings.load(modules.Capabilities, modules.Json, settingsPath)
+			local toSave: { [string]: any } = if typeof(current) == "table"
+				then current :: { [string]: any }
+				else {}
+			toSave["layout"] = layout
+			modules.Settings.save(modules.Capabilities, modules.Json, settingsPath, toSave)
+		end,
 	})
 
 	local tools = modules.Registry.build({

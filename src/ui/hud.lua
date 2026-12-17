@@ -18,6 +18,8 @@ export type HudDeps = {
 	onGoal: (string) -> (),
 	onSaveSettings: ((values: any) -> (boolean, string?))?,
 	onResetSettings: (() -> any)?,
+	initialLayout: any?,
+	onPersistLayout: ((layout: any) -> ())?,
 }
 
 local STATE_NAMES: { [string]: boolean } = {
@@ -65,6 +67,21 @@ function Hud.new(deps: HudDeps): any
 	self._onGoal = deps.onGoal
 	self._onSaveSettings = deps.onSaveSettings
 	self._onResetSettings = deps.onResetSettings
+	self._onPersistLayout = deps.onPersistLayout
+	self._initialLayout = deps.initialLayout
+	self._customW = nil
+	self._customH = nil
+	self._preKbY = nil
+	self._lastPersistAt = 0
+	if typeof(deps.initialLayout) == "table" then
+		local l = deps.initialLayout :: { [string]: any }
+		if typeof(l["panelW"]) == "number" then
+			self._customW = l["panelW"]
+		end
+		if typeof(l["panelH"]) == "number" then
+			self._customH = l["panelH"]
+		end
+	end
 	self._alive = true
 	self._expanded = false
 	self._animToken = 0
@@ -120,6 +137,12 @@ function Hud.new(deps: HudDeps): any
 	})
 	pill.Parent = gui
 	print("[RoAgent] pill mounted in PlayerGui")
+	if typeof(self._initialLayout) == "table" then
+		local l = self._initialLayout :: { [string]: any }
+		if typeof(l["pillX"]) == "number" and typeof(l["pillY"]) == "number" then
+			pill.Position = UDim2.fromOffset(l["pillX"] :: number, l["pillY"] :: number)
+		end
+	end
 	self._pill = pill
 	self._pillDot = pillDot
 	self._pillRing = pillRing
@@ -127,6 +150,7 @@ function Hud.new(deps: HudDeps): any
 		self._dragCleanups,
 		C.makeDraggable(pill, pill, function()
 			self:_hideContextMenu()
+			self:_persistLayout()
 		end)
 	)
 
@@ -289,6 +313,7 @@ function Hud.new(deps: HudDeps): any
 		end)
 	)
 	self:_installSwipeToCollapse(titlebar)
+	self:_installPinchResize()
 
 	-- Goal / Thought ----------------------------------------------------
 	local goalLabel = C.create("TextLabel", {
@@ -684,7 +709,7 @@ function Hud:_bindCamera()
 		table.insert(
 			self._conns,
 			UserInputService.TextBoxFocused:Connect(function(box: TextBox)
-				if box ~= self._inputBox or self._mode ~= "sheet" then
+				if not box:IsDescendantOf(self._gui) then
 					return
 				end
 				task.defer(function()
@@ -693,8 +718,20 @@ function Hud:_bindCamera()
 					end
 					local bottom = box.AbsolutePosition.Y + box.AbsoluteSize.Y
 					local vh = camera.ViewportSize.Y
-					if bottom > vh - 8 then
-						self._kbShift = math.min(math.floor(bottom - (vh - 8)), math.floor(vh * 0.4))
+					if bottom <= vh - 8 then
+						return
+					end
+					local shift = math.min(math.floor(bottom - (vh - 8)), math.floor(vh * 0.4))
+					if self._mode == "floating" then
+						local pos = self._panel.Position
+						if not self._preKbY then
+							self._preKbY = pos.Y.Offset
+						end
+						self._panel.Position =
+							UDim2.fromOffset(pos.X.Offset, math.max((self._preKbY :: number) - shift, 0))
+						self:_syncShadow()
+					else
+						self._kbShift = shift
 						self:_relayout()
 					end
 				end)
@@ -703,9 +740,18 @@ function Hud:_bindCamera()
 		table.insert(
 			self._conns,
 			UserInputService.TextBoxFocusReleased:Connect(function(box: TextBox)
-				if box == self._inputBox and self._kbShift ~= 0 then
+				if not box:IsDescendantOf(self._gui) then
+					return
+				end
+				if self._kbShift ~= 0 then
 					self._kbShift = 0
 					self:_relayout()
+				end
+				if self._preKbY ~= nil then
+					local pos = self._panel.Position
+					self._panel.Position = UDim2.fromOffset(pos.X.Offset, self._preKbY :: number)
+					self._preKbY = nil
+					self:_syncShadow()
 				end
 			end)
 		)
@@ -754,6 +800,121 @@ function Hud:_installSwipeToCollapse(handle: GuiObject)
 						)
 					end
 				end
+			end
+		end)
+	)
+end
+
+--- Lưu layout (kích thước panel do pinch + vị trí pill) qua callback của app.
+--- Có throttle 0.4s vì được gọi liên tục trong lúc kéo pill.
+function Hud:_persistLayout(force: boolean?)
+	if not self._onPersistLayout then
+		return
+	end
+	local now = os.clock()
+	if not force and now - self._lastPersistAt < 0.4 then
+		return
+	end
+	self._lastPersistAt = now
+	local layout: { [string]: any } = {
+		panelW = self._customW,
+		panelH = self._customH,
+	}
+	if self._pill then
+		local pp = self._pill.Position
+		if pp.X.Scale == 0 and pp.Y.Scale == 0 then
+			layout["pillX"] = pp.X.Offset
+			layout["pillY"] = pp.Y.Offset
+		end
+	end
+	pcall(self._onPersistLayout, layout)
+end
+
+--- Pinch-to-resize bằng hai ngón trên panel (spec §8.2):
+--- floating đổi kích thước panel theo tỉ lệ pinch (có lưu lại),
+--- sheet pinch ra/vào để bật/tắt fullscreen.
+function Hud:_installPinchResize()
+	local touches: { [InputObject]: Vector2 } = {}
+	local pinchActive = false
+	local startDist = 0
+	local startW = 0
+	local startH = 0
+
+	local function firstTwo(): (Vector2?, Vector2?)
+		local a: Vector2? = nil
+		for _, pos in pairs(touches) do
+			if a == nil then
+				a = pos
+			else
+				return a, pos
+			end
+		end
+		return a, nil
+	end
+
+	local function activeCount(): number
+		local n = 0
+		for _ in touches do
+			n += 1
+		end
+		return n
+	end
+
+	table.insert(
+		self._conns,
+		self._panel.InputBegan:Connect(function(input: InputObject, _gameProcessed: boolean)
+			if input.UserInputType ~= Enum.UserInputType.Touch then
+				return
+			end
+			touches[input] = Vector2.new(input.Position.X, input.Position.Y)
+			if activeCount() == 2 then
+				local a, b = firstTwo()
+				if a and b then
+					startDist = (a - b).Magnitude
+					startW = self._customW or self._panelW or 460
+					startH = self._customH or self._panelH or 400
+					pinchActive = startDist > 0
+				end
+			end
+		end)
+	)
+	table.insert(
+		self._conns,
+		UserInputService.InputChanged:Connect(function(input: InputObject)
+			if touches[input] == nil then
+				return
+			end
+			touches[input] = Vector2.new(input.Position.X, input.Position.Y)
+			if not pinchActive or activeCount() < 2 then
+				return
+			end
+			local a, b = firstTwo()
+			if not a or not b then
+				return
+			end
+			local ratio = (a - b).Magnitude / startDist
+			if self._mode == "floating" then
+				self._customW = math.clamp(startW * ratio, 320, 900)
+				self._customH = math.clamp(startH * ratio, 280, 760)
+				self:_relayout()
+			elseif self._mode == "sheet" then
+				local wantFullscreen = ratio > 1.15
+				if wantFullscreen ~= self._sheetFullscreen then
+					self._sheetFullscreen = wantFullscreen
+					self:_relayout()
+				end
+			end
+		end)
+	)
+	table.insert(
+		self._conns,
+		UserInputService.InputEnded:Connect(function(input: InputObject)
+			if touches[input] ~= nil then
+				touches[input] = nil
+			end
+			if pinchActive and activeCount() < 2 then
+				pinchActive = false
+				self:_persistLayout(true)
 			end
 		end)
 	)
@@ -824,11 +985,11 @@ function Hud:_relayout()
 		ph = h
 		self._panel.AnchorPoint = Vector2.new(1, 0)
 		self._panel.Size = UDim2.new(0, pw, 1, 0)
-		self._panel.Position = UDim2.fromScale(1, 0)
+		self._panel.Position = UDim2.new(1, 0, 0, -self._kbShift)
 	else
-		pw = math.min(math.max(w * 0.55, 420), 640)
+		pw = self._customW or math.min(math.max(w * 0.55, 420), 640)
 		pw = math.min(pw, math.max(w - margin * 2, 280))
-		ph = math.min(math.max(h * 0.7, 440), 600)
+		ph = self._customH or math.min(math.max(h * 0.7, 440), 600)
 		ph = math.min(ph, math.max(h - margin * 2, 240))
 		self._panel.AnchorPoint = Vector2.new(0, 0)
 		self._panel.Size = UDim2.fromOffset(pw, ph)
@@ -837,6 +998,23 @@ function Hud:_relayout()
 			self._firstLayout = false
 		else
 			self:_clampPanelToScreen()
+		end
+	end
+
+	-- Pill chưa từng bị kéo (Position theo scale): ở chế độ cảm ứng
+	-- chừa thêm đệm đáy để pill không đè home-indicator.
+	if self._pill and self._pill.Position.X.Scale == 1 then
+		local bottomMargin = if self._mode == "floating" then -16 else -30
+		self._pill.Position = UDim2.new(1, -16, 1, bottomMargin)
+	end
+	-- Pill đã kéo hoặc được khôi phục (Position theo offset): kẹp lại
+	-- trong màn hình mỗi khi đổi kích thước/xoay máy.
+	if self._pill and self._pill.Position.X.Scale == 0 then
+		local pp = self._pill.Position
+		local cx = math.clamp(pp.X.Offset, 44, w + 44)
+		local cy = math.clamp(pp.Y.Offset, 44, h + 44)
+		if cx ~= pp.X.Offset or cy ~= pp.Y.Offset then
+			self._pill.Position = UDim2.fromOffset(cx, cy)
 		end
 	end
 
@@ -879,6 +1057,11 @@ function Hud:_layoutSections(pw: number, ph: number)
 	self._memoryPage.Size = UDim2.new(0, contentW, 0, pagesH)
 	self._settingsPage.Position = UDim2.fromOffset(pad, pagesY)
 	self._settingsPage.Size = UDim2.new(0, contentW, 0, pagesH)
+
+	-- Thanh cuộn dày hơn khi cảm ứng để vuốt dễ trúng.
+	local isTouchMode = self._mode ~= "floating"
+	self._logScroll.ScrollBarThickness = if isTouchMode then 8 else 4
+	self._planScroll.ScrollBarThickness = if isTouchMode then 6 else 3
 
 	self._inputRow.AnchorPoint = Vector2.new(0, 1)
 	self._inputRow.Position = UDim2.new(0, 0, 1, 0)
@@ -1222,7 +1405,7 @@ function Hud:log(kind: string, message: string, detail: string?)
 
 	local header = C.create("TextButton", {
 		Name = "Header",
-		Size = UDim2.new(1, 0, 0, 38),
+		Size = UDim2.new(1, 0, 0, 44),
 		BackgroundTransparency = 1,
 		Text = string.format("[%s] %s %s", time, icon, message),
 		TextColor3 = palette[colorKey] or palette["text_secondary"],
