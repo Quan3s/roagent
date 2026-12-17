@@ -123,9 +123,16 @@ local modules = {
 }
 
 print("[RoAgent] modules loaded from disk (" .. ROOT .. ") — starting App...")
-local okStart, startResult = pcall(function(): any
+local startFn = function(): any
 	return modules.App.start(modules)
-end)
+end
+local okStart: boolean
+local startResult: any
+if typeof(debug) == "table" and typeof((debug :: any)["traceback"]) == "function" then
+	okStart, startResult = xpcall(startFn, (debug :: any)["traceback"])
+else
+	okStart, startResult = pcall(startFn)
+end
 if not okStart then
 	warn("[RoAgent] App.start FAILED: " .. tostring(startResult))
 	print("[RoAgent] App.start FAILED: " .. tostring(startResult))

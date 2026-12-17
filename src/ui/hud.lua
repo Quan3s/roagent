@@ -131,6 +131,32 @@ function Hud.new(deps: HudDeps): any
 		return ""
 	end
 
+	-- Phòng thủ: nếu components.lua bị tải lệch version thiếu icon(),
+	-- tự dựng ô glyph thay vì chết "attempt to call a nil value".
+	local function makeIcon(opts: any): Frame
+		if C.icon then
+			return C.icon(opts)
+		end
+		local container = C.create("Frame", {
+			Name = "Icon",
+			Size = UDim2.fromOffset(opts.sizePx or 18, opts.sizePx or 18),
+			BackgroundTransparency = 1,
+			Active = false,
+		}) :: Frame
+		local glyph = C.create("TextLabel", {
+			Name = "IconGlyph",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = opts.fallback or "",
+			TextColor3 = opts.textColor or Color3.fromRGB(255, 255, 255),
+			Font = Enum.Font.Gotham,
+			TextSize = math.max((opts.sizePx or 18) - 2, 8),
+			Active = false,
+		}) :: TextLabel
+		glyph.Parent = container
+		return container
+	end
+
 	local player = Players.LocalPlayer
 	local playerGui = player:WaitForChild("PlayerGui", 10)
 	if not playerGui then
@@ -268,7 +294,7 @@ function Hud.new(deps: HudDeps): any
 	}) :: TextLabel
 	titleLabel:SetAttribute("fg", "text_primary")
 	titleLabel.Parent = titlebar
-	local titleIcon = C.icon({
+	local titleIcon = makeIcon({
 		assetId = iconAsset("robot"),
 		fallback = "🤖",
 		sizePx = 18,
@@ -311,7 +337,7 @@ function Hud.new(deps: HudDeps): any
 			ZIndex = 12,
 		}) :: TextButton
 		b:SetAttribute("fg", "text_secondary")
-		local icon = C.icon({
+		local icon = makeIcon({
 			assetId = iconAsset(iconKey),
 			fallback = glyph,
 			sizePx = 20,
@@ -373,7 +399,7 @@ function Hud.new(deps: HudDeps): any
 	goalLabel:SetAttribute("bg", "bg_base")
 	goalLabel:SetAttribute("fg", "text_secondary")
 	goalLabel.Parent = panel
-	local goalIcon = C.icon({
+	local goalIcon = makeIcon({
 		assetId = iconAsset("target"),
 		fallback = "🎯",
 		sizePx = 18,
@@ -412,7 +438,7 @@ function Hud.new(deps: HudDeps): any
 	thoughtPad.PaddingRight = UDim.new(0, 8)
 	thoughtPad.PaddingLeft = UDim.new(0, 32)
 	thoughtPad.Parent = thoughtLabel
-	local thoughtIcon = C.icon({
+	local thoughtIcon = makeIcon({
 		assetId = iconAsset("thought"),
 		fallback = "💭",
 		sizePx = 18,
@@ -486,7 +512,7 @@ function Hud.new(deps: HudDeps): any
 		tab.Activated:Connect(function()
 			self:_showPage(pageName)
 		end)
-		local tabIcon = C.icon({
+		local tabIcon = makeIcon({
 			assetId = iconAsset(def.icon),
 			fallback = def.glyph,
 			sizePx = 18,
@@ -614,7 +640,7 @@ function Hud.new(deps: HudDeps): any
 			Active = false,
 			LayoutOrder = order,
 		}) :: Frame
-		local icon = C.icon({
+		local icon = makeIcon({
 			assetId = iconAsset(iconKey),
 			fallback = glyph,
 			sizePx = 16,
@@ -1525,7 +1551,7 @@ function Hud:log(kind: string, message: string, detail: string?)
 	}) :: TextButton
 	header.Parent = row
 
-	local headerIcon = C.icon({
+	local headerIcon = makeIcon({
 		assetId = iconAsset(LOG_ICON_KEY[kind] or "info"),
 		fallback = icon,
 		sizePx = 18,

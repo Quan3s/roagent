@@ -13,6 +13,11 @@
 
 local BASE_URL = "https://raw.githubusercontent.com/Quan3s/roagent/main/"
 
+-- SHA snapshot dự phòng khi không gọi được GitHub API/Atom (rate-limit...).
+-- QUY ƯỚC BẢO TRÌ: sau mỗi đợt sửa module + push, hãy cập nhật SHA này
+-- thành commit ổn định gần nhất trong một commit riêng chỉ sửa main.lua.
+local EMBEDDED_SHA = "3d7e2c7290fe391d2e6c1fce25e677225ff57458"
+
 -- Nhiều executor đặt loadstring/readfile/request trong chuỗi env
 -- (metatable __index) chứ không phải key thô trong _G, nên phải tra
 -- cứu tôn trọng metatable: env của chunk -> _G -> getgenv().
@@ -92,7 +97,11 @@ local function fetchText(url: string): (string?, string?)
 
 		local reqFn = rawGlobal("request") or rawGlobal("http_request")
 		if typeof(reqFn) == "function" then
-			local okReq, res = pcall(reqFn, { Url = url, Method = "GET" })
+			local okReq, res = pcall(reqFn, {
+				Url = url,
+				Method = "GET",
+				Headers = { ["User-Agent"] = "RoAgent-Loader/1.1" },
+			})
 			if okReq and typeof(res) == "table" then
 				local resTable = res :: { [string]: any }
 				local status = tonumber(resTable["StatusCode"] or resTable["Status"] or resTable["statusCode"])
@@ -125,19 +134,34 @@ end
 local SNAPSHOT_BASE = BASE_URL
 do
 	local owner, repo = BASE_URL:match("raw%.githubusercontent%.com/([^/]+)/([^/]+)/")
+	local sha: string? = nil
+	local source = ""
 	if owner and repo then
-		local apiUrl = "https://api.github.com/repos/" .. owner .. "/" .. repo .. "/commits/main"
-		local apiText = fetchText(apiUrl)
-		local sha: string? = nil
+		-- Nguồn 1: GitHub API (cần User-Agent, đã gắn trong fetchText).
+		local apiText = fetchText("https://api.github.com/repos/" .. owner .. "/" .. repo .. "/commits/main")
 		if apiText then
 			sha = apiText:match('"sha"%s*:%s*"([0-9a-f]+)"')
+			source = "api"
 		end
-		if sha and #sha >= 40 then
-			SNAPSHOT_BASE = "https://raw.githubusercontent.com/" .. owner .. "/" .. repo .. "/" .. sha .. "/"
-			print("[RoAgent] snapshot commit: " .. sha)
-		else
-			print("[RoAgent] WARNING: không lấy được commit SHA qua API, tải theo branch (có thể lệch version giữa các file)")
+		-- Nguồn 2: Atom feed của branch (không cần token/UA đặc biệt).
+		if not sha then
+			local atomText = fetchText("https://github.com/" .. owner .. "/" .. repo .. "/commits/main.atom")
+			if atomText then
+				sha = atomText:match("tag:github%.com,2008:Grit::Commit/([0-9a-f]+)")
+				source = "atom"
+			end
 		end
+	end
+	-- Nguồn 3: SHA nhúng sẵn (chỉ khi đúng repo Quan3s/roagent).
+	if not sha and owner == "Quan3s" and repo == "roagent" and EMBEDDED_SHA ~= "" then
+		sha = EMBEDDED_SHA
+		source = "embedded"
+	end
+	if sha and #sha >= 40 and owner and repo then
+		SNAPSHOT_BASE = "https://raw.githubusercontent.com/" .. owner .. "/" .. repo .. "/" .. sha .. "/"
+		print("[RoAgent] snapshot commit: " .. sha .. " (via " .. source .. ")")
+	else
+		print("[RoAgent] WARNING: không lấy được commit SHA, tải theo branch (có thể lệch version giữa các file)")
 	end
 end
 
@@ -200,9 +224,16 @@ local modules = {
 
 print("[RoAgent] modules loaded from " .. SNAPSHOT_BASE .. " — starting App...")
 
-local okStart, startResult = pcall(function(): any
+local startFn = function(): any
 	return modules.App.start(modules)
-end)
+end
+local okStart: boolean
+local startResult: any
+if typeof(debug) == "table" and typeof((debug :: any)["traceback"]) == "function" then
+	okStart, startResult = xpcall(startFn, (debug :: any)["traceback"])
+else
+	okStart, startResult = pcall(startFn)
+end
 if not okStart then
 	local msg = "[RoAgent] App.start FAILED: " .. tostring(startResult)
 	warn(msg)
