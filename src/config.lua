@@ -24,6 +24,11 @@ export type AgentConfig = {
 export type UiConfig = {
 	theme: string,
 	displayOrder: number,
+	-- rbxassetid của PNG convert từ assets/icons (tools/make_icons.py).
+	-- Key: robot, gear, close, minus, log, tools, memory, target,
+	-- thought, prompt, agents, send, save, reset, theme, link, key,
+	-- model, check, info, bug, fullscreen. Trống "" = dùng emoji dự phòng.
+	iconAssets: { [string]: string },
 }
 
 export type MemoryConfig = {
@@ -66,6 +71,7 @@ local Config: Config = {
 	ui = {
 		theme = "dark",
 		displayOrder = 50,
+		iconAssets = {},
 	},
 	memory = {
 		enabled = true,

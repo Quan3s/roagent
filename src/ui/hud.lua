@@ -49,6 +49,15 @@ local LOG_COLORS: { [string]: string } = {
 	debug = "text_muted",
 }
 
+local LOG_ICON_KEY: { [string]: string } = {
+	info = "info",
+	ok = "check",
+	err = "close",
+	tool = "tools",
+	thought = "thought",
+	debug = "bug",
+}
+
 local MAX_LOG_ROWS = 40
 local MAX_TOASTS = 2
 
@@ -109,6 +118,19 @@ function Hud.new(deps: HudDeps): any
 		displayOrder = self._config.ui.displayOrder or 50
 	end
 
+	local function iconAsset(key: string): string
+		if typeof(self._config) == "table" and typeof(self._config.ui) == "table" then
+			local assets = self._config.ui.iconAssets
+			if typeof(assets) == "table" then
+				local v = assets[key]
+				if typeof(v) == "string" and v ~= "" then
+					return v :: string
+				end
+			end
+		end
+		return ""
+	end
+
 	local player = Players.LocalPlayer
 	local playerGui = player:WaitForChild("PlayerGui", 10)
 	if not playerGui then
@@ -128,6 +150,7 @@ function Hud.new(deps: HudDeps): any
 	-- Pill thu gọn -----------------------------------------------------
 	local pill, pillDot, pillRing = C.pill(palette, {
 		dotColor = palette["state_idle"],
+		iconAssetId = iconAsset("robot"),
 		onTap = function()
 			self:setExpanded(true)
 		end,
@@ -235,7 +258,7 @@ function Hud.new(deps: HudDeps): any
 		Position = UDim2.fromOffset(12, 0),
 		Size = UDim2.new(0, 170, 1, 0),
 		BackgroundTransparency = 1,
-		Text = "🤖 RoAgent",
+		Text = "RoAgent",
 		TextColor3 = palette["text_primary"],
 		Font = Enum.Font.GothamBold,
 		TextSize = 15,
@@ -245,6 +268,18 @@ function Hud.new(deps: HudDeps): any
 	}) :: TextLabel
 	titleLabel:SetAttribute("fg", "text_primary")
 	titleLabel.Parent = titlebar
+	local titleIcon = C.icon({
+		assetId = iconAsset("robot"),
+		fallback = "🤖",
+		sizePx = 18,
+		textColor = palette["text_primary"],
+	})
+	titleIcon.AnchorPoint = Vector2.new(0, 0.5)
+	titleIcon.Position = UDim2.new(0, 0, 0.5, 0)
+	titleIcon.Parent = titleLabel
+	local titlePad = Instance.new("UIPadding")
+	titlePad.PaddingLeft = UDim.new(0, 24)
+	titlePad.Parent = titleLabel
 
 	local stateLabel = C.create("TextLabel", {
 		Name = "State",
@@ -263,37 +298,43 @@ function Hud.new(deps: HudDeps): any
 	stateLabel.Parent = titlebar
 	self._stateLabel = stateLabel
 
-	local function titleButton(text: string, indexFromRight: number, onClick: () -> ()): TextButton
+	local function titleButton(glyph: string, iconKey: string, indexFromRight: number, onClick: () -> ()): TextButton
 		local b = C.create("TextButton", {
-			Name = "TitleBtn_" .. text,
+			Name = "TitleBtn_" .. iconKey,
 			AnchorPoint = Vector2.new(1, 0),
 			Position = UDim2.new(1, -(indexFromRight * 44) - 4, 0, 0),
 			Size = UDim2.fromOffset(44, 44),
 			BackgroundTransparency = 1,
-			Text = text,
-			TextColor3 = palette["text_secondary"],
-			Font = Enum.Font.GothamBold,
-			TextSize = 17,
+			Text = "",
 			AutoButtonColor = false,
 			BorderSizePixel = 0,
 			ZIndex = 12,
 		}) :: TextButton
 		b:SetAttribute("fg", "text_secondary")
+		local icon = C.icon({
+			assetId = iconAsset(iconKey),
+			fallback = glyph,
+			sizePx = 20,
+			textColor = palette["text_secondary"],
+		})
+		icon.AnchorPoint = Vector2.new(0.5, 0.5)
+		icon.Position = UDim2.fromScale(0.5, 0.5)
+		icon.Parent = b
 		b.Activated:Connect(onClick)
 		b.Parent = titlebar
 		return b
 	end
 
-	titleButton("−", 2, function()
+	titleButton("−", "minus", 2, function()
 		self:setExpanded(false)
 	end)
-	titleButton("⚙", 1, function()
+	titleButton("⚙", "gear", 1, function()
 		local name = theme.toggle()
 		theme.apply(gui)
 		self:_refreshDynamicColors()
 		self:toast("Theme: " .. name, "info")
 	end)
-	titleButton("×", 0, function()
+	titleButton("×", "close", 0, function()
 		self:setExpanded(false)
 	end)
 
@@ -319,7 +360,7 @@ function Hud.new(deps: HudDeps): any
 	local goalLabel = C.create("TextLabel", {
 		Name = "Goal",
 		BackgroundColor3 = palette["bg_base"],
-		Text = "🎯 Chưa có mục tiêu",
+		Text = "Chưa có mục tiêu",
 		TextColor3 = palette["text_secondary"],
 		Font = Enum.Font.GothamMedium,
 		TextSize = 12,
@@ -332,12 +373,24 @@ function Hud.new(deps: HudDeps): any
 	goalLabel:SetAttribute("bg", "bg_base")
 	goalLabel:SetAttribute("fg", "text_secondary")
 	goalLabel.Parent = panel
+	local goalIcon = C.icon({
+		assetId = iconAsset("target"),
+		fallback = "🎯",
+		sizePx = 18,
+		textColor = palette["text_secondary"],
+	})
+	goalIcon.AnchorPoint = Vector2.new(0, 0.5)
+	goalIcon.Position = UDim2.new(0, 8, 0.5, 0)
+	goalIcon.Parent = goalLabel
+	local goalPad = Instance.new("UIPadding")
+	goalPad.PaddingLeft = UDim.new(0, 30)
+	goalPad.Parent = goalLabel
 	self._goalLabel = goalLabel
 
 	local thoughtLabel = C.create("TextLabel", {
 		Name = "Thought",
 		BackgroundColor3 = palette["bg_elevated"],
-		Text = "💭 Chờ nhiệm vụ…",
+		Text = "Chờ nhiệm vụ…",
 		TextColor3 = palette["text_primary"],
 		Font = Enum.Font.Gotham,
 		TextSize = 13,
@@ -353,8 +406,20 @@ function Hud.new(deps: HudDeps): any
 	thoughtLabel.Parent = panel
 	local thoughtCorner = C.corner(8)
 	thoughtCorner.Parent = thoughtLabel
-	local thoughtPad = C.padding(8)
+	local thoughtPad = Instance.new("UIPadding")
+	thoughtPad.PaddingTop = UDim.new(0, 8)
+	thoughtPad.PaddingBottom = UDim.new(0, 8)
+	thoughtPad.PaddingRight = UDim.new(0, 8)
+	thoughtPad.PaddingLeft = UDim.new(0, 32)
 	thoughtPad.Parent = thoughtLabel
+	local thoughtIcon = C.icon({
+		assetId = iconAsset("thought"),
+		fallback = "💭",
+		sizePx = 18,
+		textColor = palette["text_primary"],
+	})
+	thoughtIcon.Position = UDim2.fromOffset(8, 8)
+	thoughtIcon.Parent = thoughtLabel
 	self._thoughtLabel = thoughtLabel
 
 	-- Plan (chips cuộn ngang) -------------------------------------------
@@ -396,10 +461,10 @@ function Hud.new(deps: HudDeps): any
 
 	self._tabButtons = {}
 	for i, def in ipairs({
-		{ name = "log", text = "📜 Log" },
-		{ name = "tools", text = "🧾 Tools" },
-		{ name = "memory", text = "🧠 Memory" },
-		{ name = "settings", text = "⚙ Cài đặt" },
+		{ name = "log", text = "Log", icon = "log", glyph = "📜" },
+		{ name = "tools", text = "Tools", icon = "tools", glyph = "🧾" },
+		{ name = "memory", text = "Memory", icon = "memory", glyph = "🧠" },
+		{ name = "settings", text = "Cài đặt", icon = "gear", glyph = "⚙" },
 	}) do
 		local tab = C.create("TextButton", {
 			Name = "Tab_" .. def.name,
@@ -408,6 +473,7 @@ function Hud.new(deps: HudDeps): any
 			BackgroundColor3 = palette["accent"],
 			BackgroundTransparency = 1,
 			Text = def.text,
+			TextXAlignment = Enum.TextXAlignment.Left,
 			TextColor3 = palette["text_secondary"],
 			Font = Enum.Font.GothamMedium,
 			TextSize = 12,
@@ -420,6 +486,18 @@ function Hud.new(deps: HudDeps): any
 		tab.Activated:Connect(function()
 			self:_showPage(pageName)
 		end)
+		local tabIcon = C.icon({
+			assetId = iconAsset(def.icon),
+			fallback = def.glyph,
+			sizePx = 18,
+			textColor = palette["text_secondary"],
+		})
+		tabIcon.AnchorPoint = Vector2.new(0, 0.5)
+		tabIcon.Position = UDim2.new(0, 8, 0.5, 0)
+		tabIcon.Parent = tab
+		local tabPad = Instance.new("UIPadding")
+		tabPad.PaddingLeft = UDim.new(0, 30)
+		tabPad.Parent = tab
 		tab.Parent = tabBar
 		self._tabButtons[def.name] = tab
 	end
@@ -528,16 +606,34 @@ function Hud.new(deps: HudDeps): any
 	settingsPad.Parent = settingsInner
 	settingsInner.Parent = settingsScroll
 
-	local function settingsLabel(text: string, order: number)
-		C.label(palette, {
+	local function settingsLabel(text: string, iconKey: string, glyph: string, order: number)
+		local row = C.create("Frame", {
+			Name = "SettingsLabel",
+			Size = UDim2.new(1, 0, 0, 20),
+			BackgroundTransparency = 1,
+			Active = false,
+			LayoutOrder = order,
+		}) :: Frame
+		local icon = C.icon({
+			assetId = iconAsset(iconKey),
+			fallback = glyph,
+			sizePx = 16,
+			textColor = palette["text_primary"],
+		})
+		icon.AnchorPoint = Vector2.new(0, 0.5)
+		icon.Position = UDim2.new(0, 0, 0.5, 0)
+		icon.Parent = row
+		local lbl = C.label(palette, {
 			text = text,
 			height = 20,
 			font = Enum.Font.GothamBold,
 			textSize = 12,
 			colorKey = "text_primary",
-			order = order,
-			parent = settingsInner,
+			parent = row,
 		})
+		lbl.Position = UDim2.fromOffset(22, 0)
+		lbl.Size = UDim2.new(1, -22, 0, 20)
+		row.Parent = settingsInner
 	end
 	local function settingsBox(placeholder: string, order: number, height: number, multiline: boolean): TextBox
 		local box = C.textBox(palette, {
@@ -558,15 +654,15 @@ function Hud.new(deps: HudDeps): any
 		return box
 	end
 
-	settingsLabel("🔗 Base URL (OpenAI-compatible)", 1)
+	settingsLabel("Base URL (OpenAI-compatible)", "link", "🔗", 1)
 	self._setBaseUrl = settingsBox("https://api.openai.com/v1", 2, 44, false)
-	settingsLabel("🧩 Model", 3)
+	settingsLabel("Model", "model", "🧩", 3)
 	self._setModel = settingsBox("gpt-4o-mini", 4, 44, false)
-	settingsLabel("🔑 API Key (lưu local, không log)", 5)
+	settingsLabel("API Key (lưu local, không log)", "key", "🔑", 5)
 	self._setApiKey = settingsBox("sk-...", 6, 44, false)
-	settingsLabel("🧾 System Prompt", 7)
+	settingsLabel("System Prompt", "prompt", "🧾", 7)
 	self._setSystemPrompt = settingsBox("System prompt của agent...", 8, 130, true)
-	settingsLabel("📋 AGENTS.md (project instructions)", 9)
+	settingsLabel("AGENTS.md (project instructions)", "agents", "📋", 9)
 	self._setAgentsMd = settingsBox("# AGENTS.md...", 10, 130, true)
 	self._setStatus = C.label(palette, {
 		name = "SettingsStatus",
@@ -581,7 +677,9 @@ function Hud.new(deps: HudDeps): any
 	})
 	C.button(palette, {
 		name = "SaveSettings",
-		text = "💾 Lưu & áp dụng ngay",
+		text = "Lưu & áp dụng ngay",
+		iconAssetId = iconAsset("save"),
+		iconFallback = "💾",
 		bgKey = "accent",
 		fgKey = "text_primary",
 		height = 44,
@@ -593,7 +691,9 @@ function Hud.new(deps: HudDeps): any
 	})
 	C.button(palette, {
 		name = "ResetSettings",
-		text = "↺ Đặt lại mặc định",
+		text = "Đặt lại mặc định",
+		iconAssetId = iconAsset("reset"),
+		iconFallback = "↺",
 		bgKey = "bg_elevated",
 		fgKey = "text_secondary",
 		height = 44,
@@ -632,7 +732,9 @@ function Hud.new(deps: HudDeps): any
 
 	local sendBtn = C.button(palette, {
 		name = "SendButton",
-		text = "➤ Send",
+		text = "Send",
+		iconAssetId = iconAsset("send"),
+		iconFallback = "➤",
 		bgKey = "accent",
 		fgKey = "text_primary",
 		height = 44,
@@ -1185,7 +1287,9 @@ function Hud:_toggleContextMenu()
 
 		C.button(palette, {
 			name = "CtxTheme",
-			text = "🔀 Đổi theme",
+			text = "Đổi theme",
+			iconAssetId = iconAsset("theme"),
+			iconFallback = "🔀",
 			bgKey = "bg_surface",
 			fgKey = "text_primary",
 			height = 44,
@@ -1200,7 +1304,9 @@ function Hud:_toggleContextMenu()
 		}).Parent = menu
 		C.button(palette, {
 			name = "CtxOpen",
-			text = "🤖 Mở RoAgent",
+			text = "Mở RoAgent",
+			iconAssetId = iconAsset("robot"),
+			iconFallback = "🤖",
 			bgKey = "accent",
 			fgKey = "text_primary",
 			height = 44,
@@ -1301,12 +1407,12 @@ function Hud:setState(name: string)
 end
 
 function Hud:setGoal(text: string)
-	local display = if text == "" then "🎯 Chưa có mục tiêu" else "🎯 " .. text
+	local display = if text == "" then "Chưa có mục tiêu" else text
 	self._goalLabel.Text = display
 end
 
 function Hud:setThought(text: string)
-	self._thoughtLabel.Text = "💭 " .. text
+	self._thoughtLabel.Text = text
 end
 
 --- steps: mảng string hoặc { {text=..., state=...} } (state: done|active|failed|todo).
@@ -1407,7 +1513,7 @@ function Hud:log(kind: string, message: string, detail: string?)
 		Name = "Header",
 		Size = UDim2.new(1, 0, 0, 44),
 		BackgroundTransparency = 1,
-		Text = string.format("[%s] %s %s", time, icon, message),
+		Text = string.format("[%s] %s", time, message),
 		TextColor3 = palette[colorKey] or palette["text_secondary"],
 		Font = Enum.Font.GothamMedium,
 		TextSize = 11,
@@ -1418,6 +1524,19 @@ function Hud:log(kind: string, message: string, detail: string?)
 		BorderSizePixel = 0,
 	}) :: TextButton
 	header.Parent = row
+
+	local headerIcon = C.icon({
+		assetId = iconAsset(LOG_ICON_KEY[kind] or "info"),
+		fallback = icon,
+		sizePx = 18,
+		textColor = palette[colorKey] or palette["text_secondary"],
+	})
+	headerIcon.AnchorPoint = Vector2.new(0, 0.5)
+	headerIcon.Position = UDim2.new(0, 8, 0.5, 0)
+	headerIcon.Parent = header
+	local headerPad = Instance.new("UIPadding")
+	headerPad.PaddingLeft = UDim.new(0, 30)
+	headerPad.Parent = header
 
 	local hasDetail = detail ~= nil and detail ~= ""
 	local detailLabel = C.create("TextLabel", {

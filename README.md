@@ -38,6 +38,36 @@ chéo mà nhận deps (capability, json, hud, memory...) qua constructor, để 
 codebase chạy được cả hai entry (Studio/Rojo đặt module trong cây Instance;
 executor nạp file từ đĩa). `app.lua` là nơi đấu nối duy nhất.
 
+## Icons: SVG → PNG → asset ID trong Roblox
+
+Roblox GUI không render SVG trực tiếp (`ImageLabel` chỉ nhận ảnh raster
+đã upload thành `rbxassetid`), nên icon được làm theo pipeline:
+
+1. Source art vector nằm ở `assets/icons/*.svg` (22 icon nét trắng,
+   nền trong suốt, viewBox 24×24). Sửa SVG xong chạy lại:
+   ```bash
+   python3 tools/make_icons.py   # sinh lại SVG + PNG 96×96 vào assets/icons/png/
+   ```
+2. Upload từng file PNG lên Roblox Creator Dashboard
+   (Development Items → Decals) để lấy asset ID.
+3. Điền ID vào `src/config.lua` → `ui.iconAssets`, ví dụ:
+   ```lua
+   iconAssets = {
+       robot = "rbxassetid://123456789",
+       gear = "rbxassetid://...",
+       -- log, tools, memory, target, thought, prompt, agents, send,
+       -- save, reset, theme, link, key, model, check, info, bug,
+       -- fullscreen, close, minus
+   }
+   ```
+
+HUD dùng `ImageLabel` khi có ID, để trống `""` thì tự fallback emoji —
+repo chạy ngay không cần điền gì. Muốn đổi màu icon: sửa
+`stroke="#FFFFFF"` trong `tools/make_icons.py` rồi chạy lại bước 1.
+Riêng các ký hiệu typographic nhỏ (✓/▸/○ trong plan chips, ● chấm trạng
+thái, ✓/✗ đầu toast) giữ dạng chữ vì chúng là dấu câu trạng thái chứ
+không phải icon hình.
+
 ## Chạy thử
 
 ### Cách A1 — GitHub raw (khuyên dùng, chỉ 1 dòng)

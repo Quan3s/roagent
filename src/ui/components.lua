@@ -103,6 +103,8 @@ export type ButtonOpts = {
 	font: Enum.Font?,
 	textSize: number?,
 	onClick: (() -> ())?,
+	iconAssetId: string?,
+	iconFallback: string?,
 }
 
 --- TextButton đạt chuẩn touch (mặc định cao 44px, dùng Activated).
@@ -131,6 +133,17 @@ function Components.button(palette: { [string]: Color3 }, opts: ButtonOpts): Tex
 	corner.Parent = btn
 	local btnStroke = Components.stroke(palette["border_subtle"], 1, "border_subtle")
 	btnStroke.Parent = btn
+	if opts.iconFallback ~= nil then
+		local icon = Components.icon({
+			assetId = opts.iconAssetId,
+			fallback = opts.iconFallback :: string,
+			sizePx = 20,
+			textColor = fg,
+		})
+		icon.AnchorPoint = Vector2.new(0, 0.5)
+		icon.Position = UDim2.new(0, 12, 0.5, 0)
+		icon.Parent = btn
+	end
 	if opts.onClick then
 		btn.Activated:Connect(opts.onClick)
 	end
@@ -232,6 +245,50 @@ function Components.textBox(palette: { [string]: Color3 }, opts: TextBoxOpts): T
 	return box :: TextBox
 end
 
+export type IconOpts = {
+	assetId: string?,
+	fallback: string,
+	sizePx: number,
+	textColor: Color3?,
+}
+
+--- Ô icon: có assetId (PNG từ assets/icons đã upload lên Roblox) thì
+--- hiện ImageLabel, trống thì hiện glyph dự phòng (emoji/ký tự).
+--- Roblox không render SVG trực tiếp nên SVG chỉ là source art để
+--- convert sang PNG — xem tools/make_icons.py và README.
+function Components.icon(opts: IconOpts): Frame
+	local container = Components.create("Frame", {
+		Name = "Icon",
+		Size = UDim2.fromOffset(opts.sizePx, opts.sizePx),
+		BackgroundTransparency = 1,
+		Active = false,
+	}) :: Frame
+	local assetId = opts.assetId or ""
+	if assetId ~= "" then
+		local img = Components.create("ImageLabel", {
+			Name = "IconImg",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Image = assetId,
+			Active = false,
+		}) :: ImageLabel
+		img.Parent = container
+	else
+		local glyph = Components.create("TextLabel", {
+			Name = "IconGlyph",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = opts.fallback,
+			TextColor3 = opts.textColor or Color3.fromRGB(255, 255, 255),
+			Font = Enum.Font.Gotham,
+			TextSize = math.max(opts.sizePx - 2, 8),
+			Active = false,
+		}) :: TextLabel
+		glyph.Parent = container
+	end
+	return container
+end
+
 local function isInside(obj: GuiObject, screenPos: Vector3): boolean
 	local p = obj.AbsolutePosition
 	local s = obj.AbsoluteSize
@@ -245,6 +302,7 @@ export type PillOpts = {
 	onTap: () -> (),
 	onContextMenu: (() -> ())?,
 	dotColor: Color3,
+	iconAssetId: string?,
 }
 
 --- Pill thu gọn 44x44 (spec §7.3): tap mở HUD, long-press/chuột phải mở menu.
@@ -256,9 +314,7 @@ function Components.pill(palette: { [string]: Color3 }, opts: PillOpts): (TextBu
 		AnchorPoint = Vector2.new(1, 1),
 		Position = UDim2.new(1, -16, 1, -16),
 		BackgroundColor3 = palette["bg_elevated"],
-		Text = "🤖",
-		Font = Enum.Font.Gotham,
-		TextSize = 22,
+		Text = "",
 		AutoButtonColor = false,
 		BorderSizePixel = 0,
 		ZIndex = 10,
@@ -292,6 +348,16 @@ function Components.pill(palette: { [string]: Color3 }, opts: PillOpts): (TextBu
 	dotCorner.CornerRadius = UDim.new(1, 0)
 	dotCorner.Parent = dot
 	dot.Parent = pill
+
+	local pillIcon = Components.icon({
+		assetId = opts.iconAssetId,
+		fallback = "🤖",
+		sizePx = 26,
+		textColor = palette["text_primary"],
+	})
+	pillIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	pillIcon.Position = UDim2.fromScale(0.5, 0.5)
+	pillIcon.Parent = pill
 
 	-- Long-press (touch) / chuột phải (desktop) -> context menu.
 	-- Theo dõi kéo để Activated sau khi drag không bị hiểu nhầm là tap.
