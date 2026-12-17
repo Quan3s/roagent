@@ -1,0 +1,43 @@
+{
+  "name": "roagent",
+  "tree": {
+    "$className": "DataModel",
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "RoAgent": {
+          "$className": "Folder",
+          "init": {
+            "$className": "LocalScript",
+            "$path": "src/init.lua"
+          },
+          "app": {
+            "$className": "ModuleScript",
+            "$path": "src/app.lua"
+          },
+          "config": {
+            "$className": "ModuleScript",
+            "$path": "src/config.lua"
+          },
+          "core": {
+            "$path": "src/core"
+          },
+          "llm": {
+            "$path": "src/llm"
+          },
+          "prompts": {
+            "$path": "src/prompts"
+          },
+          "tools": {
+            "$path": "src/tools"
+          },
+          "ui": {
+            "$path": "src/ui"
+          },
+          "utils": {
+            "$path": "src/utils"
+          }
+        }
+      }
+    }
+  }
+}

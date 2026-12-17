@@ -1,0 +1,103 @@
+--!strict
+-- Script (chunk) chạy trong executor — KHÔNG phải LocalScript trong game.
+-- Cách dùng trong executor (file nằm ở thư mục làm việc của executor):
+--   loadstring(readfile("roagent/bootstrap.lua"))()
+-- Nó nạp mọi module trong roagent/src/ bằng readfile+loadstring rồi
+-- gọi App.start. Chỉnh thư mục gốc bằng getgenv().RoAgentRoot,
+-- ghi đè config bằng getgenv().RoAgentConfig = { llm = {...}, ... }.
+
+local function rawGlobal(name: string): any
+	local fromEnv = rawget(_G :: any, name)
+	if fromEnv ~= nil then
+		return fromEnv
+	end
+	local getgenvFn = rawget(_G :: any, "getgenv")
+	if typeof(getgenvFn) == "function" then
+		local ok, env = pcall(getgenvFn)
+		if ok and typeof(env) == "table" then
+			return rawget(env :: any, name)
+		end
+	end
+	return nil
+end
+
+local ROOT = "roagent"
+local rootOverride = rawGlobal("RoAgentRoot")
+if typeof(rootOverride) == "string" and rootOverride ~= "" then
+	ROOT = rootOverride :: string
+end
+
+local readfileFn = rawGlobal("readfile")
+local loadstringFn = rawGlobal("loadstring")
+if typeof(readfileFn) ~= "function" then
+	error("[RoAgent] readfile() unavailable — bootstrap cần executor có readfile (vd Synapse-class/Solara/Delta...). Trong Studio hãy dùng src/init.lua.")
+end
+if typeof(loadstringFn) ~= "function" then
+	error("[RoAgent] loadstring() unavailable — bootstrap cần executor có loadstring.")
+end
+
+local cache: { [string]: any } = {}
+
+local function loadModule(relPath: string): any
+	local cached = cache[relPath]
+	if cached ~= nil then
+		return cached
+	end
+	local fullPath = ROOT .. "/src/" .. relPath
+	local okRead, code = pcall(readfileFn, fullPath)
+	if not okRead or typeof(code) ~= "string" then
+		error(
+			"[RoAgent] cannot read "
+				.. fullPath
+				.. " ("
+				.. tostring(code)
+				.. ") — kiểm tra RoAgentRoot và cấu trúc thư mục roagent/src"
+		)
+	end
+	local okLoad, chunkOrErr = pcall(loadstringFn, code :: string)
+	if not okLoad or typeof(chunkOrErr) ~= "function" then
+		error("[RoAgent] parse failed for " .. relPath .. ": " .. tostring(chunkOrErr))
+	end
+	local okRun, moduleResult = pcall(chunkOrErr :: () -> any)
+	if not okRun then
+		error("[RoAgent] load failed for " .. relPath .. ": " .. tostring(moduleResult))
+	end
+	cache[relPath] = moduleResult
+	return moduleResult
+end
+
+-- AGENTS.md ở thư mục gốc (nếu có) làm mặc định; thiếu thì dùng bản nhúng.
+local agentsMdText: string? = nil
+do
+	local okAgents, agentsCode = pcall(readfileFn, ROOT .. "/AGENTS.md")
+	if okAgents and typeof(agentsCode) == "string" then
+		agentsMdText = agentsCode :: string
+	end
+end
+
+local modules = {
+	Config = loadModule("config.lua"),
+	Json = loadModule("utils/json.lua"),
+	Capabilities = loadModule("utils/capabilities.lua"),
+	Theme = loadModule("ui/theme.lua"),
+	Components = loadModule("ui/components.lua"),
+	Hud = loadModule("ui/hud.lua"),
+	Memory = loadModule("core/memory.lua"),
+	Settings = loadModule("core/settings.lua"),
+	AgentsMd = agentsMdText or loadModule("prompts/agents_md.lua"),
+	OpenAI = loadModule("llm/openai.lua"),
+	Agent = loadModule("core/agent.lua"),
+	SystemPrompt = loadModule("prompts/system.lua"),
+	Registry = loadModule("tools/init.lua"),
+	Fs = loadModule("tools/fs.lua"),
+	LuauTools = loadModule("tools/luau.lua"),
+	GameTools = loadModule("tools/game.lua"),
+	UiTools = loadModule("tools/ui.lua"),
+	HttpTools = loadModule("tools/http.lua"),
+	MemoryTools = loadModule("tools/memory.lua"),
+	DebugTools = loadModule("tools/debug.lua"),
+	InputTools = loadModule("tools/input.lua"),
+	App = loadModule("app.lua"),
+}
+
+return modules.App.start(modules)

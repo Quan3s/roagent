@@ -1,0 +1,6 @@
+# Dữ liệu runtime của RoAgent trên máy người dùng — không commit.
+# (settings.json chứa API key người dùng nhập trong GUI.)
+.roagent/
+**/settings.json
+**/memory.json
+agent_config.json

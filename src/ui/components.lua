@@ -1,0 +1,408 @@
+--!strict
+-- ModuleScript: RoAgent > ui > components
+-- Builder dùng cho mọi GUI trong RoAgent. Quy tắc bắt buộc (skill Luau):
+--   * Parent được đặt CUỐI CÙNG sau khi set hết property/children,
+--     tránh render khung trống và layout pass thừa.
+--   * Font luôn là Enum.Font, button dùng Activated, touch target >= 44px.
+
+local UserInputService = game:GetService("UserInputService")
+
+local Components = {}
+
+--- Tạo Instance hàng loạt: set property -> set children -> Parent cuối.
+function Components.create(className: string, props: { [string]: any }?, children: { Instance }?): any
+	local inst = Instance.new(className)
+	local parent: Instance? = nil
+	if props then
+		for key, value in props do
+			if key == "Parent" then
+				parent = value :: Instance
+			else
+				(inst :: any)[key] = value
+			end
+		end
+	end
+	if children then
+		for _, child in children do
+			child.Parent = inst
+		end
+	end
+	if parent then
+		inst.Parent = parent
+	end
+	return inst
+end
+
+--- Xoá toàn bộ children của một Instance (dùng khi rebuild plan/log).
+function Components.clearChildren(inst: Instance)
+	for _, child in ipairs(inst:GetChildren()) do
+		child:Destroy()
+	end
+end
+
+function Components.corner(radiusPx: number): UICorner
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radiusPx)
+	return c
+end
+
+--- UIStroke; nếu truyền attr (vd "border_subtle") thì gắn attribute để
+--- Theme.apply đổi màu theo theme.
+function Components.stroke(color: Color3, thickness: number, attr: string?): UIStroke
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thickness
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	if attr then
+		s:SetAttribute("stroke", attr)
+	end
+	return s
+end
+
+function Components.padding(px: number): UIPadding
+	local p = Instance.new("UIPadding")
+	p.PaddingTop = UDim.new(0, px)
+	p.PaddingBottom = UDim.new(0, px)
+	p.PaddingLeft = UDim.new(0, px)
+	p.PaddingRight = UDim.new(0, px)
+	return p
+end
+
+function Components.listLayout(
+	direction: Enum.FillDirection,
+	paddingPx: number,
+	horizontalAlignment: Enum.HorizontalAlignment?
+): UIListLayout
+	local l = Instance.new("UIListLayout")
+	l.FillDirection = direction
+	l.SortOrder = Enum.SortOrder.LayoutOrder
+	l.Padding = UDim.new(0, paddingPx)
+	if horizontalAlignment then
+		l.HorizontalAlignment = horizontalAlignment
+	end
+	return l
+end
+
+function Components.sizeConstraint(minSize: Vector2, maxSize: Vector2): UISizeConstraint
+	local c = Instance.new("UISizeConstraint")
+	c.MinSize = minSize
+	c.MaxSize = maxSize
+	return c
+end
+
+export type ButtonOpts = {
+	name: string?,
+	text: string,
+	height: number?,
+	parent: Instance?,
+	order: number?,
+	bgKey: string?,
+	fgKey: string?,
+	bgColor: Color3?,
+	textColor: Color3?,
+	font: Enum.Font?,
+	textSize: number?,
+	onClick: (() -> ())?,
+}
+
+--- TextButton đạt chuẩn touch (mặc định cao 44px, dùng Activated).
+function Components.button(palette: { [string]: Color3 }, opts: ButtonOpts): TextButton
+	local bg = opts.bgColor or (opts.bgKey and palette[opts.bgKey]) or palette["accent"]
+	local fg = opts.textColor or (opts.fgKey and palette[opts.fgKey]) or palette["text_primary"]
+	local btn = Components.create("TextButton", {
+		Name = opts.name or "Button",
+		Size = UDim2.new(1, 0, 0, opts.height or 44),
+		BackgroundColor3 = bg,
+		TextColor3 = fg,
+		Font = opts.font or Enum.Font.GothamMedium,
+		TextSize = opts.textSize or 14,
+		Text = opts.text,
+		AutoButtonColor = true,
+		LayoutOrder = opts.order or 0,
+		BorderSizePixel = 0,
+	})
+	if opts.bgKey then
+		btn:SetAttribute("bg", opts.bgKey)
+	end
+	if opts.fgKey then
+		btn:SetAttribute("fg", opts.fgKey)
+	end
+	local corner = Components.corner(8)
+	corner.Parent = btn
+	if opts.onClick then
+		btn.Activated:Connect(opts.onClick)
+	end
+	if opts.parent then
+		btn.Parent = opts.parent
+	end
+	return btn :: TextButton
+end
+
+export type LabelOpts = {
+	name: string?,
+	text: string,
+	parent: Instance?,
+	order: number?,
+	height: number?,
+	autoHeight: boolean?,
+	font: Enum.Font?,
+	textSize: number?,
+	colorKey: string?,
+	textColor: Color3?,
+	xAlignment: Enum.TextXAlignment?,
+	yAlignment: Enum.TextYAlignment?,
+	wrapped: boolean?,
+}
+
+function Components.label(palette: { [string]: Color3 }, opts: LabelOpts): TextLabel
+	local fg = opts.textColor or (opts.colorKey and palette[opts.colorKey]) or palette["text_primary"]
+	local props: { [string]: any } = {
+		Name = opts.name or "Label",
+		Size = UDim2.new(1, 0, 0, opts.height or 20),
+		BackgroundTransparency = 1,
+		Text = opts.text,
+		TextColor3 = fg,
+		Font = opts.font or Enum.Font.Gotham,
+		TextSize = opts.textSize or 13,
+		TextXAlignment = opts.xAlignment or Enum.TextXAlignment.Left,
+		TextYAlignment = opts.yAlignment or Enum.TextYAlignment.Center,
+		TextWrapped = opts.wrapped or false,
+		LayoutOrder = opts.order or 0,
+		Active = false,
+	}
+	if opts.autoHeight then
+		props["AutomaticSize"] = Enum.AutomaticSize.Y
+		props["Size"] = UDim2.new(1, 0, 0, 0)
+	end
+	local lbl = Components.create("TextLabel", props)
+	if opts.colorKey then
+		lbl:SetAttribute("fg", opts.colorKey)
+	end
+	if opts.parent then
+		lbl.Parent = opts.parent
+	end
+	return lbl :: TextLabel
+end
+
+export type TextBoxOpts = {
+	name: string?,
+	placeholder: string,
+	parent: Instance?,
+	order: number?,
+	height: number?,
+	onSubmit: ((text: string) -> ())?,
+}
+
+function Components.textBox(palette: { [string]: Color3 }, opts: TextBoxOpts): TextBox
+	local box = Components.create("TextBox", {
+		Name = opts.name or "Input",
+		Size = UDim2.new(1, 0, 0, opts.height or 44),
+		BackgroundColor3 = palette["bg_elevated"],
+		TextColor3 = palette["text_primary"],
+		PlaceholderColor3 = palette["text_muted"],
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		Text = "",
+		PlaceholderText = opts.placeholder,
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = opts.order or 0,
+		BorderSizePixel = 0,
+	})
+	box:SetAttribute("bg", "bg_elevated")
+	box:SetAttribute("fg", "text_primary")
+	box:SetAttribute("placeholder", "text_muted")
+	local corner = Components.corner(8)
+	corner.Parent = box
+	local stroke = Components.stroke(palette["border_subtle"], 1, "border_subtle")
+	stroke.Parent = box
+	if opts.onSubmit then
+		local cb = opts.onSubmit :: (string) -> ()
+		box.FocusLost:Connect(function(enterPressed: boolean)
+			if enterPressed then
+				cb(box.Text)
+			end
+		end)
+	end
+	if opts.parent then
+		box.Parent = opts.parent
+	end
+	return box :: TextBox
+end
+
+local function isInside(obj: GuiObject, screenPos: Vector3): boolean
+	local p = obj.AbsolutePosition
+	local s = obj.AbsoluteSize
+	return screenPos.X >= p.X
+		and screenPos.X <= p.X + s.X
+		and screenPos.Y >= p.Y
+		and screenPos.Y <= p.Y + s.Y
+end
+
+export type PillOpts = {
+	onTap: () -> (),
+	onContextMenu: (() -> ())?,
+	dotColor: Color3,
+}
+
+--- Pill thu gọn 44x44 (spec §7.3): tap mở HUD, long-press/chuột phải mở menu.
+--- Trả (pill, dotFrame, ringStroke) để HUD cập nhật màu trạng thái.
+function Components.pill(palette: { [string]: Color3 }, opts: PillOpts): (TextButton, Frame, UIStroke)
+	local pill = Components.create("TextButton", {
+		Name = "RoAgentPill",
+		Size = UDim2.fromOffset(44, 44),
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -16, 1, -16),
+		BackgroundColor3 = palette["bg_elevated"],
+		Text = "🤖",
+		Font = Enum.Font.Gotham,
+		TextSize = 22,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		ZIndex = 10,
+	})
+	pill:SetAttribute("bg", "bg_elevated")
+	local radius = Instance.new("UICorner")
+	radius.CornerRadius = UDim.new(1, 0)
+	radius.Parent = pill
+	local ring = Components.stroke(opts.dotColor, 2)
+	ring.Parent = pill
+
+	local dot = Components.create("Frame", {
+		Name = "StateDot",
+		Size = UDim2.fromOffset(11, 11),
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -4, 0, 4),
+		BackgroundColor3 = opts.dotColor,
+		BorderSizePixel = 0,
+		Active = false,
+		ZIndex = 11,
+	})
+	local dotCorner = Instance.new("UICorner")
+	dotCorner.CornerRadius = UDim.new(1, 0)
+	dotCorner.Parent = dot
+	dot.Parent = pill
+
+	pill.Activated:Connect(opts.onTap)
+
+	-- Long-press (touch) / chuột phải (desktop) -> context menu.
+	local conns: { RBXScriptConnection } = {}
+	local downAt = 0
+	local downPos = Vector2.zero
+	local moved = false
+	table.insert(
+		conns,
+		UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+			if gameProcessed then
+				return
+			end
+			if input.UserInputType == Enum.UserInputType.MouseButton2 then
+				if opts.onContextMenu and isInside(pill, input.Position) then
+					opts.onContextMenu()
+				end
+			elseif input.UserInputType == Enum.UserInputType.Touch then
+				downAt = os.clock()
+				downPos = Vector2.new(input.Position.X, input.Position.Y)
+				moved = false
+			end
+		end)
+	)
+	table.insert(
+		conns,
+		UserInputService.InputChanged:Connect(function(input: InputObject)
+			if downAt > 0 and input.UserInputType == Enum.UserInputType.Touch then
+				local pos = Vector2.new(input.Position.X, input.Position.Y)
+				if (pos - downPos).Magnitude > 14 then
+					moved = true
+				end
+			end
+		end)
+	)
+	table.insert(
+		conns,
+		UserInputService.InputEnded:Connect(function(input: InputObject)
+			if input.UserInputType == Enum.UserInputType.Touch and downAt > 0 then
+				local held = os.clock() - downAt
+				downAt = 0
+				if held >= 0.5 and not moved and opts.onContextMenu and isInside(pill, input.Position) then
+					opts.onContextMenu()
+				end
+			end
+		end)
+	)
+	pill.Destroying:Connect(function()
+		for _, c in conns do
+			c:Disconnect()
+		end
+		table.clear(conns)
+	end)
+
+	return pill :: TextButton, dot :: Frame, ring
+end
+
+--- Kéo-thả bằng chuột/chạm (tự bù AnchorPoint của target).
+--- Trả hàm disconnect để HUD cleanup khi destroy.
+function Components.makeDraggable(
+	handle: GuiObject,
+	target: GuiObject,
+	onMove: (() -> ())?
+): () -> ()
+	local dragging = false
+	local startInput = Vector2.zero
+	local startPos = Vector2.zero
+	local conns: { RBXScriptConnection } = {}
+
+	table.insert(
+		conns,
+		handle.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+			if gameProcessed then
+				return
+			end
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true
+				startInput = Vector2.new(input.Position.X, input.Position.Y)
+				startPos = target.AbsolutePosition
+				handle.Active = true
+			end
+		end)
+	)
+	table.insert(
+		conns,
+		UserInputService.InputChanged:Connect(function(input: InputObject)
+			if not dragging then
+				return
+			end
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				local delta = Vector2.new(input.Position.X, input.Position.Y) - startInput
+				local newAbsPos = startPos + delta
+				-- Bù AnchorPoint: Position(offset) = AbsolutePosition + Anchor*Size
+				local anchor = target.AnchorPoint
+				local size = target.AbsoluteSize
+				target.Position = UDim2.fromOffset(
+					newAbsPos.X + anchor.X * size.X,
+					newAbsPos.Y + anchor.Y * size.Y
+				)
+				if onMove then
+					onMove()
+				end
+			end
+		end)
+	)
+	table.insert(
+		conns,
+		UserInputService.InputEnded:Connect(function(input: InputObject)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = false
+			end
+		end)
+	)
+
+	return function()
+		for _, c in conns do
+			c:Disconnect()
+		end
+		table.clear(conns)
+	end
+end
+
+return Components

@@ -1,0 +1,1363 @@
+--!strict
+-- ModuleScript: RoAgent > ui > hud
+-- HUD của RoAgent: pill 44x44 khi thu gọn, panel 460x400 trên desktop,
+-- bottom sheet trên điện thoại dọc, dock bên phải khi ngang (spec §7-8).
+-- Trạng thái mở/đóng nằm duy nhất tại Hud:setExpanded.
+
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Players = game:GetService("Players")
+
+local Hud = {}
+Hud.__index = Hud
+
+export type HudDeps = {
+	theme: any,
+	components: any,
+	config: any,
+	onGoal: (string) -> (),
+	onSaveSettings: ((values: any) -> (boolean, string?))?,
+	onResetSettings: (() -> any)?,
+}
+
+local STATE_NAMES: { [string]: boolean } = {
+	idle = true,
+	thinking = true,
+	acting = true,
+	success = true,
+	error = true,
+	waiting = true,
+}
+
+local LOG_ICONS: { [string]: string } = {
+	info = "ℹ",
+	ok = "✓",
+	err = "✗",
+	tool = "🔧",
+	thought = "💭",
+	debug = "🐞",
+}
+
+local LOG_COLORS: { [string]: string } = {
+	info = "info",
+	ok = "success",
+	err = "error",
+	tool = "accent",
+	thought = "text_secondary",
+	debug = "text_muted",
+}
+
+local MAX_LOG_ROWS = 40
+local MAX_TOASTS = 2
+
+local function modeFor(w: number, h: number): string
+	if w < 600 then
+		return if h > w then "sheet" else "dock"
+	end
+	return "floating"
+end
+
+function Hud.new(deps: HudDeps): any
+	local self = setmetatable({}, Hud) :: any
+	self._theme = deps.theme
+	self._components = deps.components
+	self._config = deps.config
+	self._onGoal = deps.onGoal
+	self._onSaveSettings = deps.onSaveSettings
+	self._onResetSettings = deps.onResetSettings
+	self._alive = true
+	self._expanded = false
+	self._animToken = 0
+	self._state = "idle"
+	self._page = "log"
+	self._mode = "floating"
+	self._firstLayout = true
+	self._kbShift = 0
+	self._prompting = false
+	self._conns = {}
+	self._dragCleanups = {}
+	self._logRows = {}
+	self._logSeq = 0
+	self._toasts = {}
+	self._promptEvent = Instance.new("BindableEvent")
+	self._ctxMenu = nil
+	self._ctxBackdrop = nil
+
+	local C = self._components
+	local theme = self._theme
+	local palette = theme.current()
+	local displayOrder = 50
+	if typeof(self._config) == "table" and typeof(self._config.ui) == "table" then
+		displayOrder = self._config.ui.displayOrder or 50
+	end
+
+	local player = Players.LocalPlayer
+	local playerGui = player:WaitForChild("PlayerGui", 10)
+	if not playerGui then
+		error("[RoAgent] PlayerGui not found; HUD requires a LocalPlayer")
+	end
+
+	local gui = C.create("ScreenGui", {
+		Name = "RoAgentGui",
+		ResetOnSpawn = false,
+		IgnoreGuiInset = false,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		DisplayOrder = displayOrder,
+		Parent = playerGui,
+	}) :: ScreenGui
+	self._gui = gui
+
+	-- Pill thu gọn -----------------------------------------------------
+	local pill, pillDot, pillRing = C.pill(palette, {
+		dotColor = palette["state_idle"],
+		onTap = function()
+			self:setExpanded(true)
+		end,
+		onContextMenu = function()
+			self:_toggleContextMenu()
+		end,
+	})
+	pill.Parent = gui
+	self._pill = pill
+	self._pillDot = pillDot
+	self._pillRing = pillRing
+	table.insert(
+		self._dragCleanups,
+		C.makeDraggable(pill, pill, function()
+			self:_hideContextMenu()
+		end)
+	)
+
+	-- Panel chính ------------------------------------------------------
+	local panel = C.create("Frame", {
+		Name = "Panel",
+		AnchorPoint = Vector2.new(0, 0),
+		Position = UDim2.fromOffset(24, 24),
+		Size = UDim2.fromOffset(460, 400),
+		BackgroundColor3 = palette["bg_surface"],
+		BorderSizePixel = 0,
+		Visible = false,
+		Active = false,
+		ClipsDescendants = true,
+		ZIndex = 10,
+	}) :: Frame
+	panel:SetAttribute("bg", "bg_surface")
+	self._panel = panel
+	local panelScale = Instance.new("UIScale")
+	panelScale.Name = "PanelScale"
+	panelScale.Scale = 1
+	panelScale.Parent = panel
+	self._panelScale = panelScale
+
+	local corner = C.corner(12)
+	corner.Parent = panel
+	local stroke = C.stroke(palette["border_subtle"], 1, "border_subtle")
+	stroke.Parent = panel
+
+	-- Titlebar (kéo được) ---------------------------------------------
+	local titlebar = C.create("Frame", {
+		Name = "Titlebar",
+		Size = UDim2.new(1, 0, 0, 44),
+		BackgroundColor3 = palette["bg_elevated"],
+		BorderSizePixel = 0,
+		Active = true,
+		ZIndex = 11,
+	}) :: Frame
+	titlebar:SetAttribute("bg", "bg_elevated")
+	titlebar.Parent = panel
+	self._titlebar = titlebar
+
+	local titleLabel = C.create("TextLabel", {
+		Name = "Title",
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(0, 170, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "🤖 RoAgent",
+		TextColor3 = palette["text_primary"],
+		Font = Enum.Font.GothamBold,
+		TextSize = 15,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Active = false,
+		ZIndex = 12,
+	}) :: TextLabel
+	titleLabel:SetAttribute("fg", "text_primary")
+	titleLabel.Parent = titlebar
+
+	local stateLabel = C.create("TextLabel", {
+		Name = "State",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -148, 0.5, 0),
+		Size = UDim2.fromOffset(104, 22),
+		BackgroundTransparency = 1,
+		Text = "● Idle",
+		TextColor3 = palette["state_idle"],
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Active = false,
+		ZIndex = 12,
+	}) :: TextLabel
+	stateLabel.Parent = titlebar
+	self._stateLabel = stateLabel
+
+	local function titleButton(text: string, indexFromRight: number, onClick: () -> ()): TextButton
+		local b = C.create("TextButton", {
+			Name = "TitleBtn_" .. text,
+			AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.new(1, -(indexFromRight * 44) - 4, 0, 0),
+			Size = UDim2.fromOffset(44, 44),
+			BackgroundTransparency = 1,
+			Text = text,
+			TextColor3 = palette["text_secondary"],
+			Font = Enum.Font.GothamBold,
+			TextSize = 17,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			ZIndex = 12,
+		}) :: TextButton
+		b:SetAttribute("fg", "text_secondary")
+		b.Activated:Connect(onClick)
+		b.Parent = titlebar
+		return b
+	end
+
+	titleButton("−", 2, function()
+		self:setExpanded(false)
+	end)
+	titleButton("⚙", 1, function()
+		local name = theme.toggle()
+		theme.apply(gui)
+		self:_refreshDynamicColors()
+		self:toast("Theme: " .. name, "info")
+	end)
+	titleButton("×", 0, function()
+		self:setExpanded(false)
+	end)
+
+	table.insert(
+		self._dragCleanups,
+		C.makeDraggable(titlebar, panel, function()
+			if self._mode == "floating" and self._camera then
+				self:_clampPanelToScreen()
+			end
+		end)
+	)
+	self:_installSwipeToCollapse(titlebar)
+
+	-- Goal / Thought ----------------------------------------------------
+	local goalLabel = C.create("TextLabel", {
+		Name = "Goal",
+		BackgroundColor3 = palette["bg_base"],
+		Text = "🎯 Chưa có mục tiêu",
+		TextColor3 = palette["text_secondary"],
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		ClipsDescendants = true,
+		Active = false,
+		ZIndex = 11,
+	}) :: TextLabel
+	goalLabel:SetAttribute("bg", "bg_base")
+	goalLabel:SetAttribute("fg", "text_secondary")
+	goalLabel.Parent = panel
+	self._goalLabel = goalLabel
+
+	local thoughtLabel = C.create("TextLabel", {
+		Name = "Thought",
+		BackgroundColor3 = palette["bg_elevated"],
+		Text = "💭 Chờ nhiệm vụ…",
+		TextColor3 = palette["text_primary"],
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+		ClipsDescendants = true,
+		Active = false,
+		ZIndex = 11,
+	}) :: TextLabel
+	thoughtLabel:SetAttribute("bg", "bg_elevated")
+	thoughtLabel:SetAttribute("fg", "text_primary")
+	thoughtLabel.Parent = panel
+	local thoughtCorner = C.corner(8)
+	thoughtCorner.Parent = thoughtLabel
+	local thoughtPad = C.padding(8)
+	thoughtPad.Parent = thoughtLabel
+	self._thoughtLabel = thoughtLabel
+
+	-- Plan (chips cuộn ngang) -------------------------------------------
+	local planScroll = C.create("ScrollingFrame", {
+		Name = "Plan",
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.fromScale(0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		ScrollingDirection = Enum.ScrollingDirection.X,
+		ScrollBarThickness = 3,
+		Active = true,
+		ZIndex = 11,
+	}) :: ScrollingFrame
+	planScroll.Parent = panel
+	self._planScroll = planScroll
+
+	local planInner = C.create("Frame", {
+		Name = "PlanInner",
+		Size = UDim2.new(0, 0, 1, 0),
+		AutomaticSize = Enum.AutomaticSize.X,
+		BackgroundTransparency = 1,
+		Active = false,
+	}) :: Frame
+	local planLayout = C.listLayout(Enum.FillDirection.Horizontal, 6)
+	planLayout.Parent = planInner
+	planInner.Parent = planScroll
+	self._planInner = planInner
+
+	-- Tabs ---------------------------------------------------------------
+	local tabBar = C.create("Frame", {
+		Name = "TabBar",
+		BackgroundTransparency = 1,
+		Active = false,
+		ZIndex = 11,
+	}) :: Frame
+	tabBar.Parent = panel
+	self._tabBar = tabBar
+
+	self._tabButtons = {}
+	for i, def in ipairs({
+		{ name = "log", text = "📜 Log" },
+		{ name = "tools", text = "🧾 Tools" },
+		{ name = "memory", text = "🧠 Memory" },
+		{ name = "settings", text = "⚙ Cài đặt" },
+	}) do
+		local tab = C.create("TextButton", {
+			Name = "Tab_" .. def.name,
+			Position = UDim2.fromScale((i - 1) / 4, 0),
+			Size = UDim2.fromScale(1 / 4, 1),
+			BackgroundColor3 = palette["accent"],
+			BackgroundTransparency = 1,
+			Text = def.text,
+			TextColor3 = palette["text_secondary"],
+			Font = Enum.Font.GothamMedium,
+			TextSize = 12,
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			ZIndex = 12,
+		}) :: TextButton
+		tab:SetAttribute("fg", "text_secondary")
+		local pageName = def.name
+		tab.Activated:Connect(function()
+			self:_showPage(pageName)
+		end)
+		tab.Parent = tabBar
+		self._tabButtons[def.name] = tab
+	end
+
+	-- Pages --------------------------------------------------------------
+	local logScroll = C.create("ScrollingFrame", {
+		Name = "LogPage",
+		BackgroundColor3 = palette["bg_base"],
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.fromScale(0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 4,
+		Active = true,
+		ZIndex = 11,
+	}) :: ScrollingFrame
+	logScroll:SetAttribute("bg", "bg_base")
+	logScroll.Parent = panel
+	local logCorner = C.corner(8)
+	logCorner.Parent = logScroll
+	self._logScroll = logScroll
+
+	local logList = C.create("Frame", {
+		Name = "LogList",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Active = false,
+	}) :: Frame
+	local logLayout = C.listLayout(Enum.FillDirection.Vertical, 4)
+	logLayout.Parent = logList
+	local logPad = C.padding(6)
+	logPad.Parent = logList
+	logList.Parent = logScroll
+	self._logList = logList
+
+	local function makeTextPage(name: string): (Frame, TextLabel)
+		local page = C.create("Frame", {
+			Name = name .. "Page",
+			BackgroundColor3 = palette["bg_base"],
+			BorderSizePixel = 0,
+			Visible = false,
+			ZIndex = 11,
+		}) :: Frame
+		page:SetAttribute("bg", "bg_base")
+		page.Parent = panel
+		local c = C.corner(8)
+		c.Parent = page
+		local lbl = C.create("TextLabel", {
+			Name = "Body",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = "",
+			TextColor3 = palette["text_secondary"],
+			Font = Enum.Font.Code,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			TextWrapped = true,
+			Active = false,
+			ZIndex = 12,
+		}) :: TextLabel
+		lbl:SetAttribute("fg", "text_secondary")
+		local p = C.padding(8)
+		p.Parent = lbl
+		lbl.Parent = page
+		return page, lbl
+	end
+
+	local toolsPage, toolsLabel = makeTextPage("tools")
+	local memoryPage, memoryLabel = makeTextPage("memory")
+	self._toolsPage = toolsPage
+	self._memoryPage = memoryPage
+	self._toolsLabel = toolsLabel
+	self._memoryLabel = memoryLabel
+
+	-- Settings page: LLM + prompts (người dùng nhập ngay trong GUI) ----------
+	local settingsScroll = C.create("ScrollingFrame", {
+		Name = "SettingsPage",
+		BackgroundColor3 = palette["bg_base"],
+		BorderSizePixel = 0,
+		CanvasSize = UDim2.fromScale(0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 4,
+		Active = true,
+		Visible = false,
+		ZIndex = 11,
+	}) :: ScrollingFrame
+	settingsScroll:SetAttribute("bg", "bg_base")
+	settingsScroll.Parent = panel
+	local settingsCorner = C.corner(8)
+	settingsCorner.Parent = settingsScroll
+	self._settingsPage = settingsScroll
+
+	local settingsInner = C.create("Frame", {
+		Name = "SettingsInner",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Active = false,
+	}) :: Frame
+	local settingsLayout = C.listLayout(Enum.FillDirection.Vertical, 8)
+	settingsLayout.Parent = settingsInner
+	local settingsPad = C.padding(10)
+	settingsPad.Parent = settingsInner
+	settingsInner.Parent = settingsScroll
+
+	local function settingsLabel(text: string, order: number)
+		C.label(palette, {
+			text = text,
+			height = 20,
+			font = Enum.Font.GothamBold,
+			textSize = 12,
+			colorKey = "text_primary",
+			order = order,
+			parent = settingsInner,
+		})
+	end
+	local function settingsBox(placeholder: string, order: number, height: number, multiline: boolean): TextBox
+		local box = C.textBox(palette, {
+			placeholder = placeholder,
+			height = height,
+			order = order,
+			parent = settingsInner,
+		})
+		if multiline then
+			-- Thuộc tính này có ở TextBox chuẩn; pcall để an toàn đa bản build.
+			pcall(function()
+				box.TextWrapped = true
+			end)
+			pcall(function()
+				box.TextYAlignment = Enum.TextYAlignment.Top
+			end)
+		end
+		return box
+	end
+
+	settingsLabel("🔗 Base URL (OpenAI-compatible)", 1)
+	self._setBaseUrl = settingsBox("https://api.openai.com/v1", 2, 44, false)
+	settingsLabel("🧩 Model", 3)
+	self._setModel = settingsBox("gpt-4o-mini", 4, 44, false)
+	settingsLabel("🔑 API Key (lưu local, không log)", 5)
+	self._setApiKey = settingsBox("sk-...", 6, 44, false)
+	settingsLabel("🧾 System Prompt", 7)
+	self._setSystemPrompt = settingsBox("System prompt của agent...", 8, 130, true)
+	settingsLabel("📋 AGENTS.md (project instructions)", 9)
+	self._setAgentsMd = settingsBox("# AGENTS.md...", 10, 130, true)
+	self._setStatus = C.label(palette, {
+		name = "SettingsStatus",
+		text = "Đang dùng mặc định — điền rồi bấm Lưu.",
+		height = 0,
+		autoHeight = true,
+		wrapped = true,
+		textSize = 11,
+		colorKey = "text_muted",
+		order = 11,
+		parent = settingsInner,
+	})
+	C.button(palette, {
+		name = "SaveSettings",
+		text = "💾 Lưu & áp dụng ngay",
+		bgKey = "accent",
+		fgKey = "text_primary",
+		height = 44,
+		order = 12,
+		parent = settingsInner,
+		onClick = function()
+			self:_saveSettingsFromGui()
+		end,
+	})
+	C.button(palette, {
+		name = "ResetSettings",
+		text = "↺ Đặt lại mặc định",
+		bgKey = "bg_elevated",
+		fgKey = "text_secondary",
+		height = 44,
+		order = 13,
+		parent = settingsInner,
+		onClick = function()
+			self:_resetSettingsFromGui()
+		end,
+	})
+
+	panel.Parent = gui
+	self:_showPage("log")
+
+	-- Input row ----------------------------------------------------------
+	local inputRow = C.create("Frame", {
+		Name = "InputRow",
+		BackgroundTransparency = 1,
+		Active = false,
+		ZIndex = 11,
+	}) :: Frame
+	inputRow.Parent = panel
+	self._inputRow = inputRow
+
+	local inputBox = C.textBox(palette, {
+		name = "GoalInput",
+		placeholder = "Nhập nhiệm vụ...",
+		height = 44,
+		onSubmit = function(text: string)
+			self:_submit(text)
+		end,
+	})
+	inputBox.Position = UDim2.fromOffset(10, 5)
+	inputBox.Size = UDim2.new(1, -104, 0, 44)
+	inputBox.Parent = inputRow
+	self._inputBox = inputBox
+
+	local sendBtn = C.button(palette, {
+		name = "SendButton",
+		text = "➤ Send",
+		bgKey = "accent",
+		fgKey = "text_primary",
+		height = 44,
+		onClick = function()
+			self:_submit(inputBox.Text)
+		end,
+	})
+	sendBtn.Size = UDim2.fromOffset(84, 44)
+	sendBtn.AnchorPoint = Vector2.new(1, 0)
+	sendBtn.Position = UDim2.new(1, -10, 0, 5)
+	sendBtn.Parent = inputRow
+	self._sendBtn = sendBtn
+
+	-- Theo dõi camera để relayout + né bàn phím ảo ----------------------
+	self:_bindCamera()
+
+	-- Phím tắt mở HUD: RightControl (kiểm tra gameProcessed) ------------
+	table.insert(
+		self._conns,
+		UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+			if gameProcessed then
+				return
+			end
+			if input.KeyCode == Enum.KeyCode.RightControl then
+				self:setExpanded(not self._expanded)
+			end
+		end)
+	)
+
+	-- Nhịp pulse cho pill khi thinking/acting ---------------------------
+	task.spawn(function()
+		while self._alive do
+			if self._state == "thinking" or self._state == "acting" then
+				TweenService:Create(self._pillRing, self._theme.motion.normal, { Transparency = 0.85 }):Play()
+				task.wait(0.5)
+				if not self._alive then
+					break
+				end
+				TweenService:Create(self._pillRing, self._theme.motion.normal, { Transparency = 0.1 }):Play()
+				task.wait(0.5)
+			else
+				task.wait(0.25)
+			end
+		end
+	end)
+
+	task.defer(function()
+		if self._alive then
+			self:_relayout()
+		end
+	end)
+
+	return self
+end
+
+function Hud:_bindCamera()
+	task.spawn(function()
+		local camera = workspace.CurrentCamera
+		while self._alive and not camera do
+			task.wait(0.25)
+			camera = workspace.CurrentCamera
+		end
+		if not self._alive or not camera then
+			return
+		end
+		self._camera = camera
+		table.insert(
+			self._conns,
+			camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+				self._kbShift = 0
+				self:_relayout()
+			end)
+		)
+		table.insert(
+			self._conns,
+			UserInputService.TextBoxFocused:Connect(function(box: TextBox)
+				if box ~= self._inputBox or self._mode ~= "sheet" then
+					return
+				end
+				task.defer(function()
+					if not self._alive then
+						return
+					end
+					local bottom = box.AbsolutePosition.Y + box.AbsoluteSize.Y
+					local vh = camera.ViewportSize.Y
+					if bottom > vh - 8 then
+						self._kbShift = math.floor(bottom - (vh - 8))
+						self:_relayout()
+					end
+				end)
+			end)
+		)
+		table.insert(
+			self._conns,
+			UserInputService.TextBoxFocusReleased:Connect(function(box: TextBox)
+				if box == self._inputBox and self._kbShift ~= 0 then
+					self._kbShift = 0
+					self:_relayout()
+				end
+			end)
+		)
+		self:_relayout()
+	end)
+end
+
+function Hud:_installSwipeToCollapse(handle: GuiObject)
+	local downAt = 0
+	local downY = 0
+	table.insert(
+		self._conns,
+		handle.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+			if gameProcessed then
+				return
+			end
+			if input.UserInputType == Enum.UserInputType.Touch then
+				downAt = os.clock()
+				downY = input.Position.Y
+			end
+		end)
+	)
+	table.insert(
+		self._conns,
+		UserInputService.InputEnded:Connect(function(input: InputObject)
+			if input.UserInputType == Enum.UserInputType.Touch and downAt > 0 then
+				local dy = input.Position.Y - downY
+				local dt = os.clock() - downAt
+				downAt = 0
+				if self._mode == "sheet" and dy > 80 and dt < 0.6 then
+					self:setExpanded(false)
+				end
+			end
+		end)
+	)
+end
+
+function Hud:_clampPanelToScreen()
+	local camera = self._camera
+	if not camera then
+		return
+	end
+	local vp = camera.ViewportSize
+	local pw = math.max(self._panelW or 460, 80)
+	local pos = self._panel.Position
+	local x = math.clamp(pos.X.Offset, -pw + 80, vp.X - 80)
+	local y = math.clamp(pos.Y.Offset, 0, math.max(vp.Y - 44, 0))
+	self._panel.Position = UDim2.fromOffset(x, y)
+end
+
+function Hud:_relayout()
+	if not self._alive or not self._camera then
+		return
+	end
+	local vp = self._camera.ViewportSize
+	local w = vp.X
+	local h = vp.Y
+	if w <= 0 or h <= 0 then
+		return
+	end
+	self._mode = modeFor(w, h)
+	local margin = 12
+	local pw: number
+	local ph: number
+
+	if self._mode == "sheet" then
+		pw = w
+		ph = math.floor(h * 0.7)
+		self._panel.AnchorPoint = Vector2.new(0, 1)
+		self._panel.Size = UDim2.new(0, pw, 0, ph)
+		self._panel.Position = UDim2.new(0, 0, 1, -self._kbShift)
+	elseif self._mode == "dock" then
+		pw = math.floor(w * 0.45)
+		ph = h
+		self._panel.AnchorPoint = Vector2.new(1, 0)
+		self._panel.Size = UDim2.new(0, pw, 1, 0)
+		self._panel.Position = UDim2.fromScale(1, 0)
+	else
+		pw = math.min(460, math.max(w - margin * 2, 280))
+		ph = math.min(400, math.max(h - margin * 2, 240))
+		self._panel.AnchorPoint = Vector2.new(0, 0)
+		self._panel.Size = UDim2.fromOffset(pw, ph)
+		if self._firstLayout then
+			self._panel.Position = UDim2.fromOffset(math.floor((w - pw) / 2), math.floor((h - ph) / 2))
+			self._firstLayout = false
+		else
+			self:_clampPanelToScreen()
+		end
+	end
+
+	self._panelW = pw
+	self._panelH = ph
+	self:_layoutSections(pw, ph)
+end
+
+function Hud:_layoutSections(pw: number, ph: number)
+	local pad = 10
+	local contentW = math.max(pw - pad * 2, 120)
+	local titleH = 44
+
+	self._titlebar.Position = UDim2.fromOffset(0, 0)
+	self._titlebar.Size = UDim2.new(1, 0, 0, titleH)
+
+	self._goalLabel.Position = UDim2.fromOffset(pad, titleH)
+	self._goalLabel.Size = UDim2.new(0, contentW, 0, 26)
+
+	self._thoughtLabel.Position = UDim2.fromOffset(pad, titleH + 28)
+	self._thoughtLabel.Size = UDim2.new(0, contentW, 0, 52)
+
+	self._planScroll.Position = UDim2.fromOffset(pad, titleH + 82)
+	self._planScroll.Size = UDim2.new(0, contentW, 0, 30)
+
+	self._tabBar.Position = UDim2.fromOffset(pad, titleH + 114)
+	self._tabBar.Size = UDim2.new(0, contentW, 0, 36)
+
+	local pagesY = titleH + 152
+	local inputH = 54
+	local pagesH = math.max(ph - pagesY - inputH, 80)
+
+	self._logScroll.Position = UDim2.fromOffset(pad, pagesY)
+	self._logScroll.Size = UDim2.new(0, contentW, 0, pagesH)
+	self._toolsPage.Position = UDim2.fromOffset(pad, pagesY)
+	self._toolsPage.Size = UDim2.new(0, contentW, 0, pagesH)
+	self._memoryPage.Position = UDim2.fromOffset(pad, pagesY)
+	self._memoryPage.Size = UDim2.new(0, contentW, 0, pagesH)
+	self._settingsPage.Position = UDim2.fromOffset(pad, pagesY)
+	self._settingsPage.Size = UDim2.new(0, contentW, 0, pagesH)
+
+	self._inputRow.AnchorPoint = Vector2.new(0, 1)
+	self._inputRow.Position = UDim2.new(0, 0, 1, 0)
+	self._inputRow.Size = UDim2.new(1, 0, 0, inputH)
+end
+
+function Hud:_showPage(name: string)
+	self._page = name
+	self._logScroll.Visible = name == "log"
+	self._toolsPage.Visible = name == "tools"
+	self._memoryPage.Visible = name == "memory"
+	self._settingsPage.Visible = name == "settings"
+	local palette = self._theme.current()
+	for key, btn in pairs(self._tabButtons) do
+		if key == name then
+			btn.BackgroundColor3 = palette["accent"]
+			btn.BackgroundTransparency = 0.25
+			btn.TextColor3 = palette["text_inverse"]
+		else
+			btn.BackgroundColor3 = palette["accent"]
+			btn.BackgroundTransparency = 1
+			btn.TextColor3 = palette["text_secondary"]
+		end
+	end
+	if name == "log" then
+		task.defer(function()
+			if self._alive then
+				self._logScroll.CanvasPosition = Vector2.new(0, 1e9)
+			end
+		end)
+	end
+end
+
+function Hud:_submit(rawText: string)
+	local text = rawText:gsub("^%s+", ""):gsub("%s+$", "")
+	if text == "" then
+		return
+	end
+	self._inputBox.Text = ""
+	if self._prompting then
+		self._prompting = false
+		self._promptEvent:Fire(text)
+		return
+	end
+	if self._onGoal then
+		self._onGoal(text)
+	end
+end
+
+function Hud:_refreshDynamicColors()
+	self:setState(self._state)
+	self:_showPage(self._page)
+end
+
+function Hud:_toggleContextMenu()
+	if self._ctxMenu and self._ctxMenu.Visible then
+		self:_hideContextMenu()
+		return
+	end
+	local C = self._components
+	local palette = self._theme.current()
+	local gui = self._gui
+
+	if not self._ctxBackdrop then
+		local backdrop = C.create("TextButton", {
+			Name = "ContextBackdrop",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = "",
+			AutoButtonColor = false,
+			ZIndex = 90,
+		}) :: TextButton
+		backdrop.Activated:Connect(function()
+			self:_hideContextMenu()
+		end)
+		backdrop.Parent = gui
+		self._ctxBackdrop = backdrop
+	end
+
+	if not self._ctxMenu then
+		local menu = C.create("Frame", {
+			Name = "ContextMenu",
+			Size = UDim2.fromOffset(200, 104),
+			BackgroundColor3 = palette["bg_elevated"],
+			BorderSizePixel = 0,
+			ZIndex = 91,
+		}) :: Frame
+		menu:SetAttribute("bg", "bg_elevated")
+		local mc = C.corner(10)
+		mc.Parent = menu
+		local ms = C.stroke(palette["border_subtle"], 1, "border_subtle")
+		ms.Parent = menu
+		local layout = C.listLayout(Enum.FillDirection.Vertical, 6)
+		layout.Parent = menu
+		local mp = C.padding(6)
+		mp.Parent = menu
+		local mGuard = C.sizeConstraint(Vector2.new(180, 96), Vector2.new(220, 140))
+		mGuard.Parent = menu
+
+		C.button(palette, {
+			name = "CtxTheme",
+			text = "🔀 Đổi theme",
+			bgKey = "bg_surface",
+			fgKey = "text_primary",
+			height = 44,
+			order = 1,
+			onClick = function()
+				local name = self._theme.toggle()
+				self._theme.apply(gui)
+				self:_refreshDynamicColors()
+				self:toast("Theme: " .. name, "info")
+				self:_hideContextMenu()
+			end,
+		}).Parent = menu
+		C.button(palette, {
+			name = "CtxOpen",
+			text = "🤖 Mở RoAgent",
+			bgKey = "accent",
+			fgKey = "text_primary",
+			height = 44,
+			order = 2,
+			onClick = function()
+				self:_hideContextMenu()
+				self:setExpanded(true)
+			end,
+		}).Parent = menu
+		menu.Parent = gui
+		self._ctxMenu = menu
+	end
+
+	local pillPos = Vector2.new(self._pill.AbsolutePosition.X, self._pill.AbsolutePosition.Y)
+	local menuW = 200
+	local menuH = 104
+	local x = math.max(pillPos.X + 44 - menuW, 8)
+	local y = math.max(pillPos.Y - menuH - 8, 8)
+	self._ctxMenu.Position = UDim2.fromOffset(x, y)
+	self._ctxMenu.Visible = true
+	self._ctxBackdrop.Visible = true
+end
+
+function Hud:_hideContextMenu()
+	if self._ctxMenu then
+		self._ctxMenu.Visible = false
+	end
+	if self._ctxBackdrop then
+		self._ctxBackdrop.Visible = false
+	end
+end
+
+--=====================================================================
+-- Public API
+--=====================================================================
+
+--- Mở/đóng panel. Đây là nơi duy nhất đổi trạng thái hiển thị.
+function Hud:setExpanded(value: boolean)
+	if self._expanded == value then
+		return
+	end
+	self._expanded = value
+	self._animToken += 1
+	local token = self._animToken
+
+	if value then
+		self:_hideContextMenu()
+		self._panel.Visible = true
+		self._pill.Visible = false
+		self._panelScale.Scale = 0.94
+		TweenService:Create(self._panelScale, self._theme.motion.normal, { Scale = 1 }):Play()
+	else
+		if self._prompting then
+			self._prompting = false
+			self._promptEvent:Fire("")
+		end
+		TweenService:Create(self._panelScale, self._theme.motion.dismiss, { Scale = 0.94 }):Play()
+		local dismissTime = self._theme.motion.dismiss.Time
+		task.delay(dismissTime, function()
+			if self._alive and self._animToken == token and not self._expanded then
+				self._panel.Visible = false
+				self._pill.Visible = true
+			end
+		end)
+	end
+end
+
+function Hud:expand()
+	self:setExpanded(true)
+end
+
+function Hud:collapse()
+	self:setExpanded(false)
+end
+
+function Hud:isExpanded(): boolean
+	return self._expanded
+end
+
+--- Đổi trạng thái agent: idle | thinking | acting | success | error | waiting.
+function Hud:setState(name: string)
+	local state = if STATE_NAMES[name] then name else "idle"
+	self._state = state
+	if not self._alive or not self._pillDot then
+		return
+	end
+	local palette = self._theme.current()
+	local color = palette["state_" .. state] or palette["state_idle"]
+	self._pillDot.BackgroundColor3 = color
+	self._pillRing.Color = color
+	local label = state:sub(1, 1):upper() .. state:sub(2)
+	self._stateLabel.Text = "● " .. label
+	self._stateLabel.TextColor3 = color
+end
+
+function Hud:setGoal(text: string)
+	local display = if text == "" then "🎯 Chưa có mục tiêu" else "🎯 " .. text
+	self._goalLabel.Text = display
+end
+
+function Hud:setThought(text: string)
+	self._thoughtLabel.Text = "💭 " .. text
+end
+
+--- steps: mảng string hoặc { {text=..., state=...} } (state: done|active|failed|todo).
+function Hud:setPlan(steps: any)
+	local C = self._components
+	local palette = self._theme.current()
+	C.clearChildren(self._planInner)
+	if typeof(steps) ~= "table" then
+		return
+	end
+	for i, step in ipairs(steps :: { any }) do
+		local text = ""
+		local state = "todo"
+		if typeof(step) == "string" then
+			text = step :: string
+		elseif typeof(step) == "table" then
+			local t = step :: { [string]: any }
+			text = tostring(t["text"] or t["label"] or "")
+			state = tostring(t["state"] or "todo")
+		end
+		local prefix = "○ "
+		local colorKey = "text_muted"
+		local textColor = palette["text_secondary"]
+		if state == "done" then
+			prefix = "✓ "
+			colorKey = "success"
+			textColor = palette["text_primary"]
+		elseif state == "active" or state == "current" then
+			prefix = "▸ "
+			colorKey = "accent"
+			textColor = palette["text_primary"]
+		elseif state == "failed" or state == "error" then
+			prefix = "✗ "
+			colorKey = "error"
+			textColor = palette["error"]
+		end
+		local chip = C.create("TextLabel", {
+			Name = "PlanChip",
+			Size = UDim2.new(0, 0, 0, 26),
+			AutomaticSize = Enum.AutomaticSize.X,
+			BackgroundColor3 = palette[colorKey],
+			BackgroundTransparency = 0.82,
+			Text = prefix .. text,
+			TextColor3 = textColor,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			LayoutOrder = i,
+			ClipsDescendants = true,
+			Active = false,
+		}) :: TextLabel
+		local chCorner = C.corner(13)
+		chCorner.Parent = chip
+		local chPad = Instance.new("UIPadding")
+		chPad.PaddingLeft = UDim.new(0, 8)
+		chPad.PaddingRight = UDim.new(0, 8)
+		chPad.Parent = chip
+		chip.Parent = self._planInner
+	end
+end
+
+function Hud:_isAtBottom(): boolean
+	local scroll = self._logScroll
+	if not scroll then
+		return true
+	end
+	local windowY = scroll.AbsoluteWindowSize.Y
+	local maxY = scroll.CanvasSize.Y.Offset
+	return scroll.CanvasPosition.Y + windowY >= maxY - 12
+end
+
+--- Thêm dòng log. kind: info|ok|err|tool|thought|debug. detail (tuỳ chọn)
+--- hiện khi bấm vào dòng; kind="err" thì mở sẵn detail.
+function Hud:log(kind: string, message: string, detail: string?)
+	if not self._alive then
+		return
+	end
+	local C = self._components
+	local palette = self._theme.current()
+	local colorKey = LOG_COLORS[kind] or "text_secondary"
+	local icon = LOG_ICONS[kind] or "•"
+	local time = os.date("%H:%M:%S") or ""
+	local atBottom = self:_isAtBottom()
+
+	self._logSeq += 1
+	local row = C.create("Frame", {
+		Name = "LogRow",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Active = false,
+		LayoutOrder = self._logSeq,
+	}) :: Frame
+	local rowLayout = C.listLayout(Enum.FillDirection.Vertical, 2)
+	rowLayout.Parent = row
+
+	local header = C.create("TextButton", {
+		Name = "Header",
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundTransparency = 1,
+		Text = string.format("[%s] %s %s", time, icon, message),
+		TextColor3 = palette[colorKey] or palette["text_secondary"],
+		Font = Enum.Font.GothamMedium,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false,
+		ClipsDescendants = true,
+		LayoutOrder = 1,
+		BorderSizePixel = 0,
+	}) :: TextButton
+	header.Parent = row
+
+	local hasDetail = detail ~= nil and detail ~= ""
+	local detailLabel = C.create("TextLabel", {
+		Name = "Detail",
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1,
+		Text = detail or "",
+		TextColor3 = palette["text_secondary"],
+		Font = Enum.Font.Code,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		TextWrapped = true,
+		Visible = hasDetail and kind == "err",
+		LayoutOrder = 2,
+		Active = false,
+	}) :: TextLabel
+	detailLabel.Parent = row
+
+	if hasDetail then
+		header.Activated:Connect(function()
+			detailLabel.Visible = not detailLabel.Visible
+		end)
+	end
+
+	row.Parent = self._logList
+	table.insert(self._logRows, row)
+	if #self._logRows > MAX_LOG_ROWS then
+		local oldest = table.remove(self._logRows, 1)
+		if oldest then
+			oldest:Destroy()
+		end
+	end
+
+	if atBottom then
+		task.defer(function()
+			if self._alive then
+				self._logScroll.CanvasPosition = Vector2.new(0, 1e9)
+			end
+		end)
+	end
+end
+
+function Hud:_dismissToast(frame: Frame)
+	if frame.Parent == nil then
+		return
+	end
+	local idx = table.find(self._toasts, frame)
+	if idx then
+		table.remove(self._toasts, idx)
+	end
+	self:_relayoutToasts()
+	local pos = frame.Position
+	TweenService:Create(frame, self._theme.motion.dismiss, {
+		Position = UDim2.new(pos.X.Scale, pos.X.Offset + 320, pos.Y.Scale, pos.Y.Offset),
+	}):Play()
+	task.delay(0.16, function()
+		frame:Destroy()
+	end)
+end
+
+function Hud:_relayoutToasts()
+	for i, frame in ipairs(self._toasts) do
+		frame.Position = UDim2.new(1, -12, 0, 12 + (i - 1) * 52)
+	end
+end
+
+--- Toast tạm thời (tối đa 2, tự biến mất sau 3s, bấm vào để tắt).
+function Hud:toast(message: string, kind: string?)
+	if not self._alive then
+		return
+	end
+	local C = self._components
+	local palette = self._theme.current()
+	local colorKey = "info"
+	if kind == "success" or kind == "ok" then
+		colorKey = "success"
+	elseif kind == "error" or kind == "err" then
+		colorKey = "error"
+	elseif kind == "warning" then
+		colorKey = "warning"
+	end
+
+	local frame = C.create("TextButton", {
+		Name = "Toast",
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 308, 0, 12),
+		Size = UDim2.fromOffset(280, 44),
+		BackgroundColor3 = palette[colorKey],
+		Text = message,
+		TextColor3 = palette["text_inverse"],
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextWrapped = true,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		ZIndex = 200,
+	}) :: TextButton
+	local fc = C.corner(10)
+	fc.Parent = frame
+	frame.Parent = self._gui
+	table.insert(self._toasts, frame)
+	self:_relayoutToasts()
+
+	local targetX = -12
+	local current = frame.Position
+	TweenService:Create(frame, self._theme.motion.normal, {
+		Position = UDim2.new(1, targetX, current.Y.Scale, current.Y.Offset),
+	}):Play()
+
+	frame.Activated:Connect(function()
+		self:_dismissToast(frame)
+	end)
+	task.delay(3, function()
+		if self._alive then
+			self:_dismissToast(frame)
+		end
+	end)
+
+	while #self._toasts > MAX_TOASTS do
+		local oldest = self._toasts[1]
+		self:_dismissToast(oldest)
+	end
+end
+
+--- Hỏi người dùng qua ô input của HUD, chặn tới khi gửi (hoặc đóng HUD -> "").
+function Hud:promptUser(question: string): string
+	self:setExpanded(true)
+	self._prompting = true
+	self._inputBox.PlaceholderText = question
+	task.defer(function()
+		if self._alive then
+			self._inputBox:CaptureFocus()
+		end
+	end)
+	local answer = self._promptEvent.Event:Wait()
+	self._prompting = false
+	self._inputBox.PlaceholderText = "Nhập nhiệm vụ..."
+	if typeof(answer) == "string" then
+		return answer :: string
+	end
+	return ""
+end
+
+--- Điền giá trị vào các ô Settings (app gọi sau khi nạp settings đã lưu).
+--- values: { baseUrl?, model?, apiKey?, systemPrompt?, agentsMd?, statusText? }
+function Hud:setSettingsValues(values: any)
+	if typeof(values) ~= "table" or not self._setBaseUrl then
+		return
+	end
+	local t = values :: { [string]: any }
+	local function put(box: TextBox, v: any)
+		if typeof(v) == "string" then
+			box.Text = v :: string
+		end
+	end
+	put(self._setBaseUrl, t["baseUrl"])
+	put(self._setModel, t["model"])
+	put(self._setApiKey, t["apiKey"])
+	put(self._setSystemPrompt, t["systemPrompt"])
+	put(self._setAgentsMd, t["agentsMd"])
+	if typeof(t["statusText"]) == "string" then
+		self._setStatus.Text = t["statusText"] :: string
+	end
+end
+
+function Hud:_collectSettings(): { [string]: any }
+	return {
+		baseUrl = self._setBaseUrl.Text,
+		model = self._setModel.Text,
+		apiKey = self._setApiKey.Text,
+		systemPrompt = self._setSystemPrompt.Text,
+		agentsMd = self._setAgentsMd.Text,
+	}
+end
+
+function Hud:_saveSettingsFromGui()
+	if not self._onSaveSettings then
+		self._setStatus.Text = "Chưa cấu hình lưu trữ settings."
+		self:toast("Settings chưa được nối backend lưu", "warning")
+		return
+	end
+	local ok, saved, err = pcall(self._onSaveSettings, self:_collectSettings())
+	if not ok then
+		self._setStatus.Text = "Lỗi khi lưu: " .. tostring(saved)
+		self:toast("Lưu settings thất bại", "error")
+		return
+	end
+	if saved == false then
+		self._setStatus.Text = "Lưu thất bại: " .. tostring(err)
+		self:toast("Lưu settings thất bại: " .. tostring(err), "error")
+		return
+	end
+	self._setStatus.Text = "Đã lưu lúc " .. (os.date("%H:%M:%S") or "") .. " — áp dụng ngay cho phiên này."
+	self:toast("💾 Đã lưu settings", "success")
+end
+
+function Hud:_resetSettingsFromGui()
+	if not self._onResetSettings then
+		return
+	end
+	local ok, defaults = pcall(self._onResetSettings)
+	if ok and typeof(defaults) == "table" then
+		self:setSettingsValues(defaults)
+		self._setStatus.Text = "Đã điền giá trị mặc định — bấm Lưu để áp dụng."
+	end
+end
+
+function Hud:setTools(names: { string })
+	if #names == 0 then
+		self._toolsLabel.Text = "Chưa có tool nào."
+		return
+	end
+	local lines: { string } = {}
+	for _, n in ipairs(names) do
+		table.insert(lines, "🔧 " .. n)
+	end
+	self._toolsLabel.Text = table.concat(lines, "\n")
+end
+
+function Hud:setMemorySummary(text: string)
+	self._memoryLabel.Text = text
+end
+
+--- Dọn dẹp toàn bộ connection + GUI. Gọi khi unload script.
+function Hud:destroy()
+	self._alive = false
+	self._animToken += 1
+	for _, conn in ipairs(self._conns) do
+		conn:Disconnect()
+	end
+	table.clear(self._conns)
+	for _, cleanup in ipairs(self._dragCleanups) do
+		cleanup()
+	end
+	table.clear(self._dragCleanups)
+	if self._gui then
+		self._gui:Destroy()
+		self._gui = nil
+	end
+end
+
+return Hud
