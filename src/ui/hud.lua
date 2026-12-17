@@ -73,6 +73,7 @@ function Hud.new(deps: HudDeps): any
 	self._mode = "floating"
 	self._firstLayout = true
 	self._kbShift = 0
+	self._sheetFullscreen = false
 	self._prompting = false
 	self._conns = {}
 	self._dragCleanups = {}
@@ -275,10 +276,16 @@ function Hud.new(deps: HudDeps): any
 	table.insert(
 		self._dragCleanups,
 		C.makeDraggable({ titlebar, titleLabel, stateLabel }, panel, function()
-			if self._mode == "floating" and self._camera then
-				self:_clampPanelToScreen()
+			if self._mode == "floating" then
+				if self._camera then
+					self:_clampPanelToScreen()
+				end
+				self:_syncShadow()
+			else
+				-- Sheet/dock neo theo mép màn hình: kéo tự do sẽ phá neo
+				-- nên trả panel về vị trí chuẩn (vuốt ở titlebar xử lý riêng).
+				self:_relayout()
 			end
-			self:_syncShadow()
 		end)
 	)
 	self:_installSwipeToCollapse(titlebar)
@@ -687,7 +694,7 @@ function Hud:_bindCamera()
 					local bottom = box.AbsolutePosition.Y + box.AbsoluteSize.Y
 					local vh = camera.ViewportSize.Y
 					if bottom > vh - 8 then
-						self._kbShift = math.floor(bottom - (vh - 8))
+						self._kbShift = math.min(math.floor(bottom - (vh - 8)), math.floor(vh * 0.4))
 						self:_relayout()
 					end
 				end)
@@ -709,6 +716,7 @@ end
 function Hud:_installSwipeToCollapse(handle: GuiObject)
 	local downAt = 0
 	local downY = 0
+	local lastTapAt = 0
 	table.insert(
 		self._conns,
 		handle.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
@@ -718,6 +726,12 @@ function Hud:_installSwipeToCollapse(handle: GuiObject)
 			if input.UserInputType == Enum.UserInputType.Touch then
 				downAt = os.clock()
 				downY = input.Position.Y
+				local now = os.clock()
+				if now - lastTapAt < 0.35 and self._mode == "sheet" then
+					self._sheetFullscreen = not self._sheetFullscreen
+					self:_relayout()
+				end
+				lastTapAt = now
 			end
 		end)
 	)
@@ -728,8 +742,17 @@ function Hud:_installSwipeToCollapse(handle: GuiObject)
 				local dy = input.Position.Y - downY
 				local dt = os.clock() - downAt
 				downAt = 0
-				if self._mode == "sheet" and dy > 80 and dt < 0.6 then
-					self:setExpanded(false)
+				if self._mode == "sheet" and dt < 0.6 then
+					if dy > 80 then
+						self:setExpanded(false)
+					elseif dy < -80 then
+						self._sheetFullscreen = not self._sheetFullscreen
+						self:_relayout()
+						self:toast(
+							if self._sheetFullscreen then "⛶ Sheet toàn màn hình" else "⛶ Sheet thu nhỏ",
+							"info"
+						)
+					end
 				end
 			end
 		end)
@@ -767,6 +790,14 @@ function Hud:_syncShadow()
 	self._panelShadow.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset + 12)
 end
 
+--- Giảm chuyển động trên mobile (sheet/dock): dùng tween nhanh thay vì thường.
+function Hud:_motionFor(normalInfo: TweenInfo): TweenInfo
+	if self._mode == "floating" then
+		return normalInfo
+	end
+	return self._theme.motion.fast
+end
+
 function Hud:_relayout()
 	if not self._alive or not self._camera then
 		return
@@ -784,7 +815,7 @@ function Hud:_relayout()
 
 	if self._mode == "sheet" then
 		pw = w
-		ph = math.floor(h * 0.82)
+		ph = math.floor(h * (if self._sheetFullscreen then 0.96 else 0.82))
 		self._panel.AnchorPoint = Vector2.new(0, 1)
 		self._panel.Size = UDim2.new(0, pw, 0, ph)
 		self._panel.Position = UDim2.new(0, 0, 1, -self._kbShift)
@@ -833,10 +864,11 @@ function Hud:_layoutSections(pw: number, ph: number)
 	self._planScroll.Size = UDim2.new(0, contentW, 0, 30)
 
 	self._tabBar.Position = UDim2.fromOffset(pad, titleH + 114)
-	self._tabBar.Size = UDim2.new(0, contentW, 0, 36)
+	self._tabBar.Size = UDim2.new(0, contentW, 0, 44)
 
-	local pagesY = titleH + 152
-	local inputH = 54
+	local pagesY = titleH + 160
+	-- Sheet ở đáy màn hình chừa thêm đệm cho home-indicator/viền máy.
+	local inputH = if self._mode == "sheet" then 68 else 54
 	local pagesH = math.max(ph - pagesY - inputH, 80)
 
 	self._logScroll.Position = UDim2.fromOffset(pad, pagesY)
@@ -1037,7 +1069,7 @@ function Hud:setExpanded(value: boolean)
 		self:_syncShadow()
 		self._pill.Visible = false
 		self._panelScale.Scale = 0.94
-		TweenService:Create(self._panelScale, self._theme.motion.normal, { Scale = 1 }):Play()
+		TweenService:Create(self._panelScale, self:_motionFor(self._theme.motion.normal), { Scale = 1 }):Play()
 	else
 		if self._prompting then
 			self._prompting = false
@@ -1190,7 +1222,7 @@ function Hud:log(kind: string, message: string, detail: string?)
 
 	local header = C.create("TextButton", {
 		Name = "Header",
-		Size = UDim2.new(1, 0, 0, 30),
+		Size = UDim2.new(1, 0, 0, 38),
 		BackgroundTransparency = 1,
 		Text = string.format("[%s] %s %s", time, icon, message),
 		TextColor3 = palette[colorKey] or palette["text_secondary"],
@@ -1312,7 +1344,7 @@ function Hud:toast(message: string, kind: string?)
 
 	local targetX = -12
 	local current = frame.Position
-	TweenService:Create(frame, self._theme.motion.normal, {
+	TweenService:Create(frame, self:_motionFor(self._theme.motion.normal), {
 		Position = UDim2.new(1, targetX, current.Y.Scale, current.Y.Offset),
 	}):Play()
 

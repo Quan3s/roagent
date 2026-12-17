@@ -44,9 +44,9 @@ OpenAI-compatible cấu hình bằng `baseUrl/model/apiKey`. Đặt tại `/app/
 | Touch target ≥44×44 | ✅ Button mặc định 44px, nút titlebar 44px, pill 44px |
 | Bottom sheet tôn trọng safe area | 🟡 Qua `IgnoreGuiInset=false` (né topbar); chưa đo notch từng máy |
 | Bàn phím ảo đẩy input lên trên | 🟡 Heuristic khi TextBox tràn đáy màn hình (sheet mode) |
-| Swipe xuống thu gọn / lên mở fullscreen / long-press menu | 🟡 Vuốt xuống + long-press có; "vuốt lên fullscreen" và pinch-resize **chưa làm** |
+| Swipe xuống thu gọn / lên mở fullscreen / long-press menu | ✅ Vuốt xuống thu về pill, vuốt lên hoặc double-tap titlebar mở sheet 96% màn hình, long-press pill mở menu; pinch-resize chưa làm (optional) |
 | Portrait + landscape dùng được | ✅ Sheet / dock 45% |
-| Giảm animation trên mobile | ❌ Chưa có preset riêng (tween vốn ngắn) |
+| Giảm animation trên mobile | 🟡 Sheet/dock dùng tween `fast` thay `normal` khi mở panel/hiện toast |
 | Log ảo hoá ≤40 dòng | 🟡 Giới hạn 40 dòng render (hủy dòng cũ), chưa windowing thật |
 
 ### Code quality
