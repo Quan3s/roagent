@@ -151,8 +151,12 @@ local fakeCap = {
 		end
 		return true, fn, nil
 	end,
-	setFenv = function()
-		return false
+	setFenv = function(fn, env)
+		if typeof(setfenv) ~= "function" then
+			return false
+		end
+		local okSet = pcall(setfenv, fn, env)
+		return okSet
 	end,
 	request = function()
 		return false, nil, "no network in tests"
@@ -323,7 +327,20 @@ do
 	check(v2.success == false, "luau_validate rejects invalid code")
 
 	local e1 = registry.luau_eval({ code = "return 40 + 2" })
-	check(e1.success == true and e1.data == 42, "luau_eval returns primitive result")
+	check(e1.success == true and e1.data.result == 42, "luau_eval returns result field")
+
+	local e2 = registry.luau_eval({ code = "print('hello', 6 * 7)\nreturn 1" })
+	check(e2.success == true and e2.data.result == 1, "luau_eval returns result with prints")
+	local e2b = registry.run_luau({ code = "return 'alias-ok'" })
+	check(e2b.success == true and e2b.data.result == "alias-ok", "run_luau alias works")
+	if typeof(setfenv) == "function" then
+		check(
+			typeof(e2.data.output) == "string" and e2.data.output:find("hello\t42", 1, true) ~= nil,
+			"luau_eval captures print output (terminal-like)"
+		)
+	else
+		print("SKIP: luau_eval print capture (no setfenv in this environment)")
+	end
 
 	local f1 = registry.luau_format({ code = "if true then\nprint(1)\nelse\nprint(2)\nend" })
 	check(f1.success == true and f1.data:find("\tprint%(1%)") ~= nil, "luau_format indents block body")

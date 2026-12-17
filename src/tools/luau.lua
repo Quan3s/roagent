@@ -98,8 +98,109 @@ local function formatCode(code: string): string
 	return table.concat(out, "\n")
 end
 
---- Đăng ký luau_eval/luau_validate/luau_format/luau_parse_ast.
+--- Đăng ký luau_eval/run_luau/luau_validate/luau_format/luau_parse_ast.
 function LuauTools.register(cap: any, register: RegisterFn)
+	--- Chạy Luau như terminal: hứng print/warn thành output, chạy trong
+	--- thread riêng có timeout (args.timeoutSec, mặc định 15s), trả về
+	--- data = { result, resultType, output }. Đây là "bash" của agent:
+	--- dùng để dò API, dựng UI từng bước và đọc kết quả ngay.
+	local function evalTool(args: any): ToolResult
+		local code, err = codeArg(args)
+		if not code then
+			return { success = false, error = err }
+		end
+		local ok, chunk, perr = cap.loadString(code)
+		if not ok or not chunk then
+			return { success = false, error = "parse: " .. tostring(perr) }
+		end
+
+		local a = args :: { [string]: any }
+		local timeoutSec = 15
+		if a["timeoutSec"] ~= nil then
+			if typeof(a["timeoutSec"]) ~= "number" then
+				return { success = false, error = "arg 'timeoutSec' must be a number" }
+			end
+			timeoutSec = math.clamp(a["timeoutSec"] :: number, 1, 60)
+		end
+
+		local outputLines: { string } = {}
+		local function capture(prefix: string, packed: any)
+			local count: number = packed.n or 0
+			local parts: { string } = {}
+			for i = 1, count do
+				parts[i] = tostring(packed[i])
+			end
+			table.insert(outputLines, prefix .. table.concat(parts, "\t"))
+		end
+
+		local env: { [any]: any } = {}
+		local envArg = a["env"]
+		if typeof(envArg) == "table" then
+			for k, v in envArg :: { [any]: any } do
+				env[k] = v
+			end
+		end
+		env["print"] = function(...)
+			capture("", table.pack(...))
+		end
+		env["warn"] = function(...)
+			capture("warn:\t", table.pack(...))
+		end
+		local baseEnv: any = nil
+		if typeof(cap.globalEnv) == "function" then
+			baseEnv = cap.globalEnv()
+		end
+		setmetatable(env, { __index = baseEnv or (_G :: any) })
+		cap.setFenv(chunk, env)
+
+		local done = false
+		local runOk = false
+		local res: any = nil
+		local function runner()
+			runOk, res = pcall(chunk)
+			done = true
+		end
+
+		if typeof(task) == "table" and typeof(task.spawn) == "function" then
+			local spawnFn = (task :: any)["spawn"]
+			spawnFn(runner)
+			local startedAt = os.clock()
+			while not done and os.clock() - startedAt < timeoutSec do
+				local waitFn = (task :: any)["wait"]
+				if typeof(waitFn) ~= "function" then
+					break
+				end
+				waitFn(0.02)
+			end
+		else
+			runner()
+		end
+
+		local output = table.concat(outputLines, "\n")
+		if not done then
+			return {
+				success = false,
+				error = "luau_eval timed out after "
+					.. tostring(timeoutSec)
+					.. "s (thread bị bỏ rơi; output tới thời điểm đó đính kèm trong data.output)",
+				data = { output = output, timedOut = true },
+			}
+		end
+		if not runOk then
+			return { success = false, error = tostring(res), data = { output = output } }
+		end
+
+		local tv = typeof(res)
+		local resultValue: any = res
+		if tv ~= "string" and tv ~= "number" and tv ~= "boolean" and tv ~= "nil" then
+			resultValue = tostring(res)
+		end
+		return {
+			success = true,
+			data = { result = resultValue, resultType = tv, output = output },
+		}
+	end
+
 	register({
 		luau_validate = function(args: any): ToolResult
 			local code, err = codeArg(args)
@@ -113,38 +214,8 @@ function LuauTools.register(cap: any, register: RegisterFn)
 			return { success = true, data = { valid = true } }
 		end,
 
-		luau_eval = function(args: any): ToolResult
-			local code, err = codeArg(args)
-			if not code then
-				return { success = false, error = err }
-			end
-			local ok, chunk, perr = cap.loadString(code)
-			if not ok or not chunk then
-				return { success = false, error = "parse: " .. tostring(perr) }
-			end
-			local envArg = (args :: { [string]: any })["env"]
-			if typeof(envArg) == "table" then
-				local env: { [any]: any } = {}
-				for k, v in envArg :: { [any]: any } do
-					env[k] = v
-				end
-				local baseEnv: any = nil
-				if typeof(cap.globalEnv) == "function" then
-					baseEnv = cap.globalEnv()
-				end
-				setmetatable(env, { __index = baseEnv or (_G :: any) })
-				cap.setFenv(chunk, env)
-			end
-			local runOk, res = pcall(chunk)
-			if not runOk then
-				return { success = false, error = tostring(res) }
-			end
-			local tv = typeof(res)
-			if tv == "string" or tv == "number" or tv == "boolean" or tv == "nil" then
-				return { success = true, data = res }
-			end
-			return { success = true, data = { resultType = tv, value = tostring(res) } }
-		end,
+		luau_eval = evalTool,
+		run_luau = evalTool,
 
 		luau_format = function(args: any): ToolResult
 			local code, err = codeArg(args)

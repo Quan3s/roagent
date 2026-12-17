@@ -130,6 +130,25 @@ function Hud.new(deps: HudDeps): any
 	)
 
 	-- Panel chính ------------------------------------------------------
+	-- Lớp bóng đổ 2.5D nằm dưới panel, bám theo Position/Size mỗi khi
+	-- relayout hoặc kéo-thả (xem Hud:_syncShadow).
+	local panelShadow = C.create("Frame", {
+		Name = "PanelShadow",
+		AnchorPoint = Vector2.new(0, 0),
+		Position = UDim2.fromOffset(24, 36),
+		Size = UDim2.fromOffset(460, 400),
+		BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.55,
+		BorderSizePixel = 0,
+		Active = false,
+		Visible = false,
+		ZIndex = 9,
+	}) :: Frame
+	local shadowCorner = C.corner(20)
+	shadowCorner.Parent = panelShadow
+	panelShadow.Parent = gui
+	self._panelShadow = panelShadow
+
 	local panel = C.create("Frame", {
 		Name = "Panel",
 		AnchorPoint = Vector2.new(0, 0),
@@ -150,10 +169,19 @@ function Hud.new(deps: HudDeps): any
 	panelScale.Parent = panel
 	self._panelScale = panelScale
 
-	local corner = C.corner(12)
+	local corner = C.corner(20)
 	corner.Parent = panel
 	local stroke = C.stroke(palette["border_subtle"], 1, "border_subtle")
 	stroke.Parent = panel
+	local panelGradient = Instance.new("UIGradient")
+	panelGradient.Name = "PanelGradient"
+	panelGradient.Rotation = 90
+	panelGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, palette["bg_elevated"]),
+		ColorSequenceKeypoint.new(1, palette["bg_base"]),
+	})
+	panelGradient.Parent = panel
+	self._panelGradient = panelGradient
 
 	-- Titlebar (kéo được) ---------------------------------------------
 	local titlebar = C.create("Frame", {
@@ -167,6 +195,15 @@ function Hud.new(deps: HudDeps): any
 	titlebar:SetAttribute("bg", "bg_elevated")
 	titlebar.Parent = panel
 	self._titlebar = titlebar
+	local titleGradient = Instance.new("UIGradient")
+	titleGradient.Name = "TitleGradient"
+	titleGradient.Rotation = 90
+	titleGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, palette["bg_elevated"]),
+		ColorSequenceKeypoint.new(1, palette["bg_surface"]),
+	})
+	titleGradient.Parent = titlebar
+	self._titleGradient = titleGradient
 
 	local titleLabel = C.create("TextLabel", {
 		Name = "Title",
@@ -237,10 +274,11 @@ function Hud.new(deps: HudDeps): any
 
 	table.insert(
 		self._dragCleanups,
-		C.makeDraggable(titlebar, panel, function()
+		C.makeDraggable({ titlebar, titleLabel, stateLabel }, panel, function()
 			if self._mode == "floating" and self._camera then
 				self:_clampPanelToScreen()
 			end
+			self:_syncShadow()
 		end)
 	)
 	self:_installSwipeToCollapse(titlebar)
@@ -706,9 +744,27 @@ function Hud:_clampPanelToScreen()
 	local vp = camera.ViewportSize
 	local pw = math.max(self._panelW or 460, 80)
 	local pos = self._panel.Position
-	local x = math.clamp(pos.X.Offset, -pw + 80, vp.X - 80)
+	-- Ngang: chừa lại dải 90px để còn thấy/grap được panel ở hai mép.
+	-- Dọc: titlebar (44px) luôn ở trong màn hình để kéo lại được.
+	local x = math.clamp(pos.X.Offset, -pw + 90, vp.X - 90)
 	local y = math.clamp(pos.Y.Offset, 0, math.max(vp.Y - 44, 0))
 	self._panel.Position = UDim2.fromOffset(x, y)
+end
+
+--- Đồng bộ lớp bóng đổ theo panel (chỉ desktop dạng floating).
+function Hud:_syncShadow()
+	if not self._panelShadow then
+		return
+	end
+	local floating = self._mode == "floating"
+	self._panelShadow.Visible = self._panel.Visible and floating
+	if not floating then
+		return
+	end
+	local p = self._panel.Position
+	self._panelShadow.AnchorPoint = self._panel.AnchorPoint
+	self._panelShadow.Size = self._panel.Size
+	self._panelShadow.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset + 12)
 end
 
 function Hud:_relayout()
@@ -728,19 +784,21 @@ function Hud:_relayout()
 
 	if self._mode == "sheet" then
 		pw = w
-		ph = math.floor(h * 0.7)
+		ph = math.floor(h * 0.82)
 		self._panel.AnchorPoint = Vector2.new(0, 1)
 		self._panel.Size = UDim2.new(0, pw, 0, ph)
 		self._panel.Position = UDim2.new(0, 0, 1, -self._kbShift)
 	elseif self._mode == "dock" then
-		pw = math.floor(w * 0.45)
+		pw = math.floor(w * 0.5)
 		ph = h
 		self._panel.AnchorPoint = Vector2.new(1, 0)
 		self._panel.Size = UDim2.new(0, pw, 1, 0)
 		self._panel.Position = UDim2.fromScale(1, 0)
 	else
-		pw = math.min(460, math.max(w - margin * 2, 280))
-		ph = math.min(400, math.max(h - margin * 2, 240))
+		pw = math.min(math.max(w * 0.55, 420), 640)
+		pw = math.min(pw, math.max(w - margin * 2, 280))
+		ph = math.min(math.max(h * 0.7, 440), 600)
+		ph = math.min(ph, math.max(h - margin * 2, 240))
 		self._panel.AnchorPoint = Vector2.new(0, 0)
 		self._panel.Size = UDim2.fromOffset(pw, ph)
 		if self._firstLayout then
@@ -754,6 +812,7 @@ function Hud:_relayout()
 	self._panelW = pw
 	self._panelH = ph
 	self:_layoutSections(pw, ph)
+	self:_syncShadow()
 end
 
 function Hud:_layoutSections(pw: number, ph: number)
@@ -840,6 +899,28 @@ end
 function Hud:_refreshDynamicColors()
 	self:setState(self._state)
 	self:_showPage(self._page)
+	local palette = self._theme.current()
+	if self._panelGradient then
+		self._panelGradient.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, palette["bg_elevated"]),
+			ColorSequenceKeypoint.new(1, palette["bg_base"]),
+		})
+	end
+	if self._titleGradient then
+		self._titleGradient.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, palette["bg_elevated"]),
+			ColorSequenceKeypoint.new(1, palette["bg_surface"]),
+		})
+	end
+	if self._pill then
+		local pillGradient = self._pill:FindFirstChild("PillGradient")
+		if pillGradient and pillGradient:IsA("UIGradient") then
+			(pillGradient :: UIGradient).Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, palette["bg_elevated"]),
+				ColorSequenceKeypoint.new(1, palette["bg_base"]),
+			})
+		end
+	end
 end
 
 function Hud:_toggleContextMenu()
@@ -876,7 +957,7 @@ function Hud:_toggleContextMenu()
 			ZIndex = 91,
 		}) :: Frame
 		menu:SetAttribute("bg", "bg_elevated")
-		local mc = C.corner(10)
+		local mc = C.corner(16)
 		mc.Parent = menu
 		local ms = C.stroke(palette["border_subtle"], 1, "border_subtle")
 		ms.Parent = menu
@@ -953,6 +1034,7 @@ function Hud:setExpanded(value: boolean)
 	if value then
 		self:_hideContextMenu()
 		self._panel.Visible = true
+		self:_syncShadow()
 		self._pill.Visible = false
 		self._panelScale.Scale = 0.94
 		TweenService:Create(self._panelScale, self._theme.motion.normal, { Scale = 1 }):Play()
@@ -966,6 +1048,9 @@ function Hud:setExpanded(value: boolean)
 		task.delay(dismissTime, function()
 			if self._alive and self._animToken == token and not self._expanded then
 				self._panel.Visible = false
+				if self._panelShadow then
+					self._panelShadow.Visible = false
+				end
 				self._pill.Visible = true
 			end
 		end)
@@ -1217,8 +1302,10 @@ function Hud:toast(message: string, kind: string?)
 		BorderSizePixel = 0,
 		ZIndex = 200,
 	}) :: TextButton
-	local fc = C.corner(10)
+	local fc = C.corner(14)
 	fc.Parent = frame
+	local toastStroke = C.stroke(palette["border_subtle"], 1, "border_subtle")
+	toastStroke.Parent = frame
 	frame.Parent = self._gui
 	table.insert(self._toasts, frame)
 	self:_relayoutToasts()

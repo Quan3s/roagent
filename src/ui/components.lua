@@ -127,8 +127,10 @@ function Components.button(palette: { [string]: Color3 }, opts: ButtonOpts): Tex
 	if opts.fgKey then
 		btn:SetAttribute("fg", opts.fgKey)
 	end
-	local corner = Components.corner(8)
+	local corner = Components.corner(12)
 	corner.Parent = btn
+	local btnStroke = Components.stroke(palette["border_subtle"], 1, "border_subtle")
+	btnStroke.Parent = btn
 	if opts.onClick then
 		btn.Activated:Connect(opts.onClick)
 	end
@@ -212,7 +214,7 @@ function Components.textBox(palette: { [string]: Color3 }, opts: TextBoxOpts): T
 	box:SetAttribute("bg", "bg_elevated")
 	box:SetAttribute("fg", "text_primary")
 	box:SetAttribute("placeholder", "text_muted")
-	local corner = Components.corner(8)
+	local corner = Components.corner(12)
 	corner.Parent = box
 	local stroke = Components.stroke(palette["border_subtle"], 1, "border_subtle")
 	stroke.Parent = box
@@ -267,6 +269,14 @@ function Components.pill(palette: { [string]: Color3 }, opts: PillOpts): (TextBu
 	radius.Parent = pill
 	local ring = Components.stroke(opts.dotColor, 2)
 	ring.Parent = pill
+	local pillGradient = Instance.new("UIGradient")
+	pillGradient.Name = "PillGradient"
+	pillGradient.Rotation = 90
+	pillGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, palette["bg_elevated"]),
+		ColorSequenceKeypoint.new(1, palette["bg_base"]),
+	})
+	pillGradient.Parent = pill
 
 	local dot = Components.create("Frame", {
 		Name = "StateDot",
@@ -283,13 +293,20 @@ function Components.pill(palette: { [string]: Color3 }, opts: PillOpts): (TextBu
 	dotCorner.Parent = dot
 	dot.Parent = pill
 
-	pill.Activated:Connect(opts.onTap)
-
 	-- Long-press (touch) / chuột phải (desktop) -> context menu.
+	-- Theo dõi kéo để Activated sau khi drag không bị hiểu nhầm là tap.
 	local conns: { RBXScriptConnection } = {}
 	local downAt = 0
 	local downPos = Vector2.zero
 	local moved = false
+
+	pill.Activated:Connect(function()
+		if moved then
+			moved = false
+			return
+		end
+		opts.onTap()
+	end)
 	table.insert(
 		conns,
 		UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
@@ -300,7 +317,7 @@ function Components.pill(palette: { [string]: Color3 }, opts: PillOpts): (TextBu
 				if opts.onContextMenu and isInside(pill, input.Position) then
 					opts.onContextMenu()
 				end
-			elseif input.UserInputType == Enum.UserInputType.Touch then
+			elseif input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 				downAt = os.clock()
 				downPos = Vector2.new(input.Position.X, input.Position.Y)
 				moved = false
@@ -310,7 +327,14 @@ function Components.pill(palette: { [string]: Color3 }, opts: PillOpts): (TextBu
 	table.insert(
 		conns,
 		UserInputService.InputChanged:Connect(function(input: InputObject)
-			if downAt > 0 and input.UserInputType == Enum.UserInputType.Touch then
+			if
+				downAt > 0
+				and (
+					input.UserInputType == Enum.UserInputType.Touch
+					or input.UserInputType == Enum.UserInputType.MouseMovement
+					or input.UserInputType == Enum.UserInputType.MouseButton1
+				)
+			then
 				local pos = Vector2.new(input.Position.X, input.Position.Y)
 				if (pos - downPos).Magnitude > 14 then
 					moved = true
@@ -321,6 +345,9 @@ function Components.pill(palette: { [string]: Color3 }, opts: PillOpts): (TextBu
 	table.insert(
 		conns,
 		UserInputService.InputEnded:Connect(function(input: InputObject)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then
+				downAt = 0
+			end
 			if input.UserInputType == Enum.UserInputType.Touch and downAt > 0 then
 				local held = os.clock() - downAt
 				downAt = 0
@@ -341,9 +368,14 @@ function Components.pill(palette: { [string]: Color3 }, opts: PillOpts): (TextBu
 end
 
 --- Kéo-thả bằng chuột/chạm (tự bù AnchorPoint của target).
+--- handle nhận một GuiObject hoặc danh sách GuiObject (vd titlebar +
+--- các label nằm trên nó) để bắt được cả khi bấm vào label con.
+--- Lưu ý: InputChanged của chuột gửi type MouseMovement (không phải
+--- MouseButton1) khi đang giữ nút và di chuyển — phải chấp nhận cả hai,
+--- nếu không kéo bằng chuột sẽ đứng im (đã dính lỗi thật trên PC).
 --- Trả hàm disconnect để HUD cleanup khi destroy.
 function Components.makeDraggable(
-	handle: GuiObject,
+	handle: GuiObject | { GuiObject },
 	target: GuiObject,
 	onMove: (() -> ())?
 ): () -> ()
@@ -352,27 +384,41 @@ function Components.makeDraggable(
 	local startPos = Vector2.zero
 	local conns: { RBXScriptConnection } = {}
 
-	table.insert(
-		conns,
-		handle.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
-			if gameProcessed then
-				return
-			end
-			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-				dragging = true
-				startInput = Vector2.new(input.Position.X, input.Position.Y)
-				startPos = target.AbsolutePosition
-				handle.Active = true
-			end
-		end)
-	)
+	local handles: { GuiObject } = if typeof(handle) == "table" then handle else { handle }
+	for _, h in ipairs(handles) do
+		table.insert(
+			conns,
+			h.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+				if gameProcessed then
+					return
+				end
+				if
+					input.UserInputType == Enum.UserInputType.MouseButton1
+					or input.UserInputType == Enum.UserInputType.Touch
+				then
+					dragging = true
+					startInput = Vector2.new(input.Position.X, input.Position.Y)
+					startPos = target.AbsolutePosition
+					h.Active = true
+				end
+			end)
+		)
+	end
+
+	local function isDragInput(input: InputObject): boolean
+		local t = input.UserInputType
+		return t == Enum.UserInputType.MouseButton1
+			or t == Enum.UserInputType.MouseMovement
+			or t == Enum.UserInputType.Touch
+	end
+
 	table.insert(
 		conns,
 		UserInputService.InputChanged:Connect(function(input: InputObject)
 			if not dragging then
 				return
 			end
-			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if isDragInput(input) then
 				local delta = Vector2.new(input.Position.X, input.Position.Y) - startInput
 				local newAbsPos = startPos + delta
 				-- Bù AnchorPoint: Position(offset) = AbsolutePosition + Anchor*Size
@@ -391,7 +437,10 @@ function Components.makeDraggable(
 	table.insert(
 		conns,
 		UserInputService.InputEnded:Connect(function(input: InputObject)
-			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if
+				input.UserInputType == Enum.UserInputType.MouseButton1
+				or input.UserInputType == Enum.UserInputType.Touch
+			then
 				dragging = false
 			end
 		end)
