@@ -43,6 +43,7 @@ local function loadModule(relPath: string): any
 	if cached ~= nil then
 		return cached
 	end
+	print("[RoAgent] loading module: " .. relPath)
 	local fullPath = ROOT .. "/src/" .. relPath
 	local okRead, code = pcall(readfileFn, fullPath)
 	if not okRead or typeof(code) ~= "string" then
@@ -100,4 +101,14 @@ local modules = {
 	App = loadModule("app.lua"),
 }
 
-return modules.App.start(modules)
+print("[RoAgent] modules loaded from disk (" .. ROOT .. ") — starting App...")
+local okStart, startResult = pcall(function(): any
+	return modules.App.start(modules)
+end)
+if not okStart then
+	warn("[RoAgent] App.start FAILED: " .. tostring(startResult))
+	print("[RoAgent] App.start FAILED: " .. tostring(startResult))
+	return nil
+end
+print("[RoAgent] started OK — pill 🤖 ở góc dưới-phải, phím RightControl đóng/mở HUD")
+return startResult

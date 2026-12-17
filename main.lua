@@ -6,6 +6,10 @@
 -- hoặc đặt getgenv().RoAgentBaseUrl trước khi chạy.
 -- (OWNER mặc định "Quan3s" suy từ git identity của máy phát triển;
 -- nếu repo nằm dưới tài khoản khác hãy sửa dòng BASE_URL bên dưới.)
+--
+-- Bản loader này KHÔNG chết im lặng: nó in tiến trình vào console của
+-- executor, retry khi tải lỗi, và nếu App.start ném lỗi thì hiện nhãn
+-- đỏ lên màn hình + in lỗi ra console để dễ báo cáo.
 
 local BASE_URL = "https://raw.githubusercontent.com/Quan3s/roagent/main/"
 
@@ -22,6 +26,16 @@ local function rawGlobal(name: string): any
 		end
 	end
 	return nil
+end
+
+local function sleep(sec: number)
+	local taskLib = rawGlobal("task")
+	if typeof(taskLib) == "table" then
+		local waitFn = (taskLib :: { [string]: any })["wait"]
+		if typeof(waitFn) == "function" then
+			pcall(waitFn, sec)
+		end
+	end
 end
 
 local baseOverride = rawGlobal("RoAgentBaseUrl")
@@ -44,29 +58,42 @@ if typeof(loadstringFn) ~= "function" then
 	error("[RoAgent] loadstring() unavailable — main.lua cần executor có loadstring.")
 end
 
---- Tải text của một URL: ưu tiên request() của executor, fallback game:HttpGet.
+print("[RoAgent] main.lua bắt đầu, BASE_URL = " .. BASE_URL)
+
+--- Tải text của một URL (retry 3 lần): ưu tiên request() của executor
+--- (chỉ chấp nhận HTTP 2xx), fallback game:HttpGet.
 local function fetchText(url: string): (string?, string?)
-	local reqFn = rawGlobal("request") or rawGlobal("http_request")
-	if typeof(reqFn) == "function" then
-		local okReq, res = pcall(reqFn, { Url = url, Method = "GET" })
-		if okReq and typeof(res) == "table" then
-			local resTable = res :: { [string]: any }
-			local body = resTable["Body"] or resTable["body"]
-			if typeof(body) == "string" and body ~= "" then
-				return body :: string, nil
+	local lastErr = "no attempt made"
+	for attempt = 1, 3 do
+		if attempt > 1 then
+			sleep(0.5 * attempt)
+		end
+
+		local reqFn = rawGlobal("request") or rawGlobal("http_request")
+		if typeof(reqFn) == "function" then
+			local okReq, res = pcall(reqFn, { Url = url, Method = "GET" })
+			if okReq and typeof(res) == "table" then
+				local resTable = res :: { [string]: any }
+				local status = tonumber(resTable["StatusCode"] or resTable["Status"] or resTable["statusCode"])
+				local body = resTable["Body"] or resTable["body"]
+				if typeof(body) == "string" and body ~= "" and (status == nil or (status >= 200 and status < 300)) then
+					return body :: string, nil
+				end
+				lastErr = "request() status=" .. tostring(status)
+			elseif not okReq then
+				lastErr = "request() error: " .. tostring(res)
 			end
 		end
+
+		local okHttp, text = pcall(function(): string
+			return game:HttpGet(url, true)
+		end)
+		if okHttp and typeof(text) == "string" and text ~= "" then
+			return text :: string, nil
+		end
+		lastErr = "HttpGet: " .. tostring(text)
 	end
-	local okHttp, text = pcall(function(): string
-		return game:HttpGet(url, true)
-	end)
-	if not okHttp then
-		return nil, tostring(text)
-	end
-	if typeof(text) ~= "string" then
-		return nil, "HttpGet returned non-string"
-	end
-	return text :: string, nil
+	return nil, lastErr
 end
 
 local cache: { [string]: any } = {}
@@ -76,6 +103,7 @@ local function loadModule(relPath: string): any
 	if cached ~= nil then
 		return cached
 	end
+	print("[RoAgent] loading module: " .. relPath)
 	local url = BASE_URL .. "src/" .. relPath
 	local text, fetchErr = fetchText(url)
 	if not text then
@@ -90,6 +118,8 @@ local function loadModule(relPath: string): any
 		error("[RoAgent] load failed for " .. relPath .. ": " .. tostring(moduleResult))
 	end
 	cache[relPath] = moduleResult
+	-- Giãn nhịp nhẹ giữa các lần HttpGet liên tiếp để tránh bị throttle.
+	sleep(0.05)
 	return moduleResult
 end
 
@@ -123,5 +153,44 @@ local modules = {
 	App = loadModule("app.lua"),
 }
 
-print("[RoAgent] modules loaded from " .. BASE_URL)
-return modules.App.start(modules)
+print("[RoAgent] modules loaded from " .. BASE_URL .. " — starting App...")
+
+local okStart, startResult = pcall(function(): any
+	return modules.App.start(modules)
+end)
+if not okStart then
+	local msg = "[RoAgent] App.start FAILED: " .. tostring(startResult)
+	warn(msg)
+	print(msg)
+	-- Nhãn đỏ trên màn hình để lỗi không bị nuốt mất trong console.
+	pcall(function()
+		local players = game:GetService("Players")
+		local localPlayer = players.LocalPlayer
+		if not localPlayer then
+			return
+		end
+		local playerGui = localPlayer:WaitForChild("PlayerGui", 5)
+		if not playerGui then
+			return
+		end
+		local gui = Instance.new("ScreenGui")
+		gui.Name = "RoAgentError"
+		gui.ResetOnSpawn = false
+		gui.DisplayOrder = 999
+		local label = Instance.new("TextLabel")
+		label.Size = UDim2.new(1, 0, 0, 80)
+		label.Position = UDim2.fromScale(0, 0.45)
+		label.BackgroundColor3 = Color3.fromRGB(140, 20, 20)
+		label.TextColor3 = Color3.fromRGB(255, 255, 255)
+		label.Font = Enum.Font.GothamBold
+		label.TextSize = 15
+		label.TextWrapped = true
+		label.Text = "RoAgent lỗi khi khởi động:\n" .. tostring(startResult):sub(1, 400)
+		label.Parent = gui
+		gui.Parent = playerGui
+	end)
+	return nil
+end
+
+print("[RoAgent] started OK — pill 🤖 ở góc dưới-phải, phím RightControl đóng/mở HUD")
+return startResult

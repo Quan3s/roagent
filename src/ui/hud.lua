@@ -118,6 +118,7 @@ function Hud.new(deps: HudDeps): any
 		end,
 	})
 	pill.Parent = gui
+	print("[RoAgent] pill mounted in PlayerGui")
 	self._pill = pill
 	self._pillDot = pillDot
 	self._pillRing = pillRing

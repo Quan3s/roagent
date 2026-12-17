@@ -305,6 +305,8 @@ function App.start(modules: Modules, overrides: any?): any
 	end
 	hud:toast("🤖 " .. tostring(config.agent.name or "RoAgent") .. " đã sẵn sàng", "success")
 
+	print("[RoAgent] App.start OK")
+
 	return {
 		hud = hud,
 		agent = agent,
