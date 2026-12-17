@@ -117,6 +117,30 @@ local function fetchText(url: string): (string?, string?)
 	return nil, lastErr
 end
 
+-- Đóng băng toàn bộ module theo đúng một commit. Raw theo branch có thể
+-- trả mỗi file ở version khác nhau trong lúc CDN lan truyền (đã dính lỗi
+-- thật: hud mới gọi Components.icon chưa tồn tại trong components cũ).
+-- Lấy SHA mới nhất qua GitHub API rồi tải tất cả từ snapshot đó;
+-- API lỗi (rate-limit...) thì fallback về branch kèm cảnh báo.
+local SNAPSHOT_BASE = BASE_URL
+do
+	local owner, repo = BASE_URL:match("raw%.githubusercontent%.com/([^/]+)/([^/]+)/")
+	if owner and repo then
+		local apiUrl = "https://api.github.com/repos/" .. owner .. "/" .. repo .. "/commits/main"
+		local apiText = fetchText(apiUrl)
+		local sha: string? = nil
+		if apiText then
+			sha = apiText:match('"sha"%s*:%s*"([0-9a-f]+)"')
+		end
+		if sha and #sha >= 40 then
+			SNAPSHOT_BASE = "https://raw.githubusercontent.com/" .. owner .. "/" .. repo .. "/" .. sha .. "/"
+			print("[RoAgent] snapshot commit: " .. sha)
+		else
+			print("[RoAgent] WARNING: không lấy được commit SHA qua API, tải theo branch (có thể lệch version giữa các file)")
+		end
+	end
+end
+
 local cache: { [string]: any } = {}
 
 local function loadModule(relPath: string): any
@@ -125,7 +149,7 @@ local function loadModule(relPath: string): any
 		return cached
 	end
 	print("[RoAgent] loading module: " .. relPath)
-	local url = BASE_URL .. "src/" .. relPath
+	local url = SNAPSHOT_BASE .. "src/" .. relPath
 	local text, fetchErr = fetchText(url)
 	if not text then
 		error("[RoAgent] fetch failed: " .. url .. " (" .. tostring(fetchErr) .. ")")
@@ -144,7 +168,7 @@ local function loadModule(relPath: string): any
 	return moduleResult
 end
 
-local agentsMdText = fetchText(BASE_URL .. "AGENTS.md")
+local agentsMdText = fetchText(SNAPSHOT_BASE .. "AGENTS.md")
 if not agentsMdText then
 	agentsMdText = loadModule("prompts/agents_md.lua")
 end
@@ -174,7 +198,7 @@ local modules = {
 	App = loadModule("app.lua"),
 }
 
-print("[RoAgent] modules loaded from " .. BASE_URL .. " — starting App...")
+print("[RoAgent] modules loaded from " .. SNAPSHOT_BASE .. " — starting App...")
 
 local okStart, startResult = pcall(function(): any
 	return modules.App.start(modules)
