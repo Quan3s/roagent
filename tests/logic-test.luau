@@ -26,6 +26,7 @@ local FsTools = require("../src/tools/fs")
 local LuauTools = require("../src/tools/luau")
 local Settings = require("../src/core/settings")
 local OpenAI = require("../src/llm/openai")
+local Capabilities = require("../src/utils/capabilities")
 
 local failures = 0
 local function check(cond, name)
@@ -524,6 +525,17 @@ do
 	check(okA == true and okB == true, "agent runs before and after setSystemPrompt")
 	check(prompts[1] == "prompt-one", "agent used initial system prompt first run")
 	check(prompts[2] == "prompt-two", "agent used updated system prompt second run")
+end
+
+--=====================================================================
+-- Capabilities: thiếu API executor phải báo (false, err), không throw
+--=====================================================================
+
+do
+	local okRead, errRead = Capabilities.readFile("definitely/missing-roagent-test.txt")
+	check(okRead == false and typeof(errRead) == "string", "capabilities readFile reports unavailable gracefully")
+	check(typeof(Capabilities.hasExecutorApis()) == "boolean", "capabilities hasExecutorApis returns boolean")
+	check(typeof(Capabilities.globalEnv()) == "table", "capabilities globalEnv returns a table")
 end
 
 print("")

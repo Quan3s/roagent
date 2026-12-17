@@ -128,7 +128,11 @@ function LuauTools.register(cap: any, register: RegisterFn)
 				for k, v in envArg :: { [any]: any } do
 					env[k] = v
 				end
-				setmetatable(env, { __index = _G :: any })
+				local baseEnv: any = nil
+				if typeof(cap.globalEnv) == "function" then
+					baseEnv = cap.globalEnv()
+				end
+				setmetatable(env, { __index = baseEnv or (_G :: any) })
 				cap.setFenv(chunk, env)
 			end
 			local runOk, res = pcall(chunk)

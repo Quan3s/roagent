@@ -22,19 +22,58 @@ export type RequestResult = {
 	Body: string,
 }
 
-local function rawGlobal(name: string): any
-	local fromEnv = rawget(_G :: any, name)
-	if fromEnv ~= nil then
-		return fromEnv
+-- QUAN TRỌNG: nhiều executor đặt hàm của chúng (loadstring, readfile,
+-- request...) trong chuỗi env qua metatable __index của environment của
+-- chunk, CHỨ KHÔNG phải key thô trong _G. rawget(_G, ...) sẽ không thấy
+-- (đã dính lỗi thật: executor có loadstring nhưng rawget trả nil).
+-- Vì vậy phải tra cứu tôn trọng metatable theo thứ tự:
+--   env của chunk (getfenv(1)) -> _G -> bảng getgenv()
+-- rồi mới fallback rawget.
+local function envCandidates(): { any }
+	local candidates: { any } = {}
+	local okEnv, env = pcall(function(): any
+		return getfenv(1)
+	end)
+	if okEnv and typeof(env) == "table" then
+		table.insert(candidates, env)
 	end
-	local getgenvFn = rawget(_G :: any, "getgenv")
-	if typeof(getgenvFn) == "function" then
-		local ok, env = pcall(getgenvFn)
-		if ok and typeof(env) == "table" then
-			return rawget(env :: any, name)
+	table.insert(candidates, _G :: any)
+	local okGg, getgenvFn = pcall(function(): any
+		return getgenv
+	end)
+	if okGg and typeof(getgenvFn) == "function" then
+		local okE, genv = pcall(getgenvFn :: () -> any)
+		if okE and typeof(genv) == "table" then
+			table.insert(candidates, genv)
+		end
+	end
+	return candidates
+end
+
+local function rawGlobal(name: string): any
+	for _, candidate in ipairs(envCandidates()) do
+		local ok, value = pcall(function(): any
+			return (candidate :: any)[name]
+		end)
+		if ok and value ~= nil then
+			return value
+		end
+		local raw = rawget(candidate :: any, name)
+		if raw ~= nil then
+			return raw
 		end
 	end
 	return nil
+end
+
+--- Bảng environment gốc để làm __index khi tạo env cho luau_eval,
+--- giữ nguyên chuỗi tra cứu của executor (thấy cả hàm executor).
+function Capabilities.globalEnv(): any
+	local candidates = envCandidates()
+	if #candidates > 0 then
+		return candidates[1]
+	end
+	return _G :: any
 end
 
 local function globalFn(name: string): (() -> ...any)?

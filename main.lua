@@ -13,16 +13,37 @@
 
 local BASE_URL = "https://raw.githubusercontent.com/Quan3s/roagent/main/"
 
+-- Nhiều executor đặt loadstring/readfile/request trong chuỗi env
+-- (metatable __index) chứ không phải key thô trong _G, nên phải tra
+-- cứu tôn trọng metatable: env của chunk -> _G -> getgenv().
 local function rawGlobal(name: string): any
-	local fromEnv = rawget(_G :: any, name)
-	if fromEnv ~= nil then
-		return fromEnv
+	local candidates: { any } = {}
+	local okEnv, env = pcall(function(): any
+		return getfenv(1)
+	end)
+	if okEnv and typeof(env) == "table" then
+		table.insert(candidates, env)
 	end
-	local getgenvFn = rawget(_G :: any, "getgenv")
-	if typeof(getgenvFn) == "function" then
-		local ok, env = pcall(getgenvFn)
-		if ok and typeof(env) == "table" then
-			return rawget(env :: any, name)
+	table.insert(candidates, _G :: any)
+	local okGg, getgenvFn = pcall(function(): any
+		return getgenv
+	end)
+	if okGg and typeof(getgenvFn) == "function" then
+		local okE, genv = pcall(getgenvFn :: () -> any)
+		if okE and typeof(genv) == "table" then
+			table.insert(candidates, genv)
+		end
+	end
+	for _, candidate in ipairs(candidates) do
+		local ok, value = pcall(function(): any
+			return (candidate :: any)[name]
+		end)
+		if ok and value ~= nil then
+			return value
+		end
+		local raw = rawget(candidate :: any, name)
+		if raw ~= nil then
+			return raw
 		end
 	end
 	return nil
