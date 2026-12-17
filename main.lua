@@ -16,7 +16,7 @@ local BASE_URL = "https://raw.githubusercontent.com/Quan3s/roagent/main/"
 -- SHA snapshot dự phòng khi không gọi được GitHub API/Atom (rate-limit...).
 -- QUY ƯỚC BẢO TRÌ: sau mỗi đợt sửa module + push, hãy cập nhật SHA này
 -- thành commit ổn định gần nhất trong một commit riêng chỉ sửa main.lua.
-local EMBEDDED_SHA = "3d7e2c7290fe391d2e6c1fce25e677225ff57458"
+local EMBEDDED_SHA = "54b62854314a5e5bb4685d12754a10cd128295be"
 
 -- Nhiều executor đặt loadstring/readfile/request trong chuỗi env
 -- (metatable __index) chứ không phải key thô trong _G, nên phải tra
